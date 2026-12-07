@@ -1,1 +1,152 @@
 # CampAmp
+
+A desktop companion for digging through Bandcamp: search and browse the real
+bandcamp.com inside the app, save what you find to crates and playlists, filter
+everything you've seen with a proper search language, listen in a good-looking
+player, and buy through Bandcamp's own checkout without leaving the window.
+
+CampAmp is built around one rule: **it is a browser for Bandcamp, not a scraper.**
+Bandcamp has no public API and blocks automated access, so CampAmp never makes
+requests of its own in bulk. Everything it knows comes from pages you open in its
+Bandcamp panel, read the way a browser extension would.
+
+## Features
+
+- **Dig**: bandcamp.com in a panel with its own address bar. Type words to search
+  Bandcamp, or paste any Bandcamp link. Sign-in and checkout happen on Bandcamp's
+  own pages, and the session is remembered.
+- **Save chips on listing pages**: search results, Discover, tag and fan pages get
+  a small `+ Dig Pile` chip and a `⋯` menu (add to any playlist) on every release.
+  Releases already saved say *In CampAmp*. Releases you've opened say *Seen* and,
+  with **Fade seen** on, fade out so you don't dig the same record twice.
+- **Now viewing**: on a release page, the bar above shows artwork, tracks,
+  running time, year, label, location, price and tags, with Play, Save, Playlist
+  and **Buy** (scrolls Bandcamp's page to its buy button).
+- **Dig session**: every release from every page you visit this session is
+  collected in a side list, so you can page through ten pages of search results
+  and then filter the lot together (hides seen ones by default).
+- **Library, Dig Pile and playlists**: everything you save, as a grid or a list,
+  with a tag cloud and the search language below. Playlists hold whole releases
+  or single tracks, reorder by drag and drop, and rename by double-click.
+- **Player**: Bandcamp's 128 kbps preview streams, with queue, shuffle, repeat,
+  seek, volume and OS media keys. Playing something you saved earlier reads its
+  page again in the background (one page, on your click) because Bandcamp's
+  stream links expire.
+- **Export**: CSV (spreadsheets), M3U8 (Bandcamp links with `#EXTINF` lines), a
+  plain text list, and CampAmp JSON that imports back in. **Back up** writes the
+  whole library; **Import** reads a playlist or a backup.
+- **History** of every release you've opened.
+
+### Search language
+
+Used by the library, playlists, history and the dig session.
+
+| Query | Means |
+| --- | --- |
+| `dub techno` | all words, in title, artist, label, tags or location |
+| `"night drive"` | exact phrase |
+| `-ambient` | leave out |
+| `tag:techno` / `-tag:minimal` | tag contains these words, or doesn't |
+| `tag:dub\|ambient` | either tag |
+| `artist:` `label:` `title:` `loc:` | search one field |
+| `year:2021` `year:2018-2021` `year:>2020` | release year |
+| `price:<5` `is:nyp` `is:free` | price |
+| `type:album` `type:track` | release type |
+| `-is:seen` `is:saved` | your history |
+
+Click a tag in the tag cloud to require it; Alt-click (or Shift-click) to exclude it.
+
+### Shortcuts
+
+Space play/pause · Ctrl/Cmd+1-4 Dig, Library, History, Queue · Ctrl/Cmd+L search
+Bandcamp · Ctrl/Cmd+Alt+Left/Right previous/next · media keys.
+
+## Development
+
+Needs Node 20 or later.
+
+```sh
+npm install
+npm run dev          # app with hot reload, against bandcamp.com
+npm test             # unit tests (search language, sanitizing, export/import)
+npm run typecheck
+```
+
+### Working without bandcamp.com
+
+`scripts/fixture-server.mjs` serves made-up releases on local pages shaped like
+Bandcamp's (search results, Discover-style grids, release pages with
+`data-tralbum`), with generated artwork and test tones. Unpackaged builds point
+the panel at it when `CAMPAMP_FIXTURES` is set:
+
+```sh
+npm run fixtures &           # http://127.0.0.1:4876
+npm run dev:fixtures
+```
+
+End-to-end smoke test (uses Playwright's Electron support; `npm i -D playwright`
+if you don't have it, and `xvfb-run -a` on a Linux machine without a display):
+
+```sh
+npm run build:fixtures
+npm run smoke                # SHOTS=./shots npm run smoke also saves screenshots
+```
+
+### Packaging
+
+```sh
+npm run dist:mac     # .dmg and .zip
+npm run dist:win     # NSIS installer
+npm run dist:linux   # AppImage and .deb
+```
+
+Installers land in `release/`. For a public release you will want code signing
+(an Apple Developer ID with notarization, and a Windows code-signing
+certificate), or macOS and Windows will warn people away from the app. The icon
+is drawn by `scripts/make-icon.py`.
+
+## How it's put together
+
+```
+src/main/           Electron main process
+  index.ts            window, menus, IPC (every message is checked)
+  bandcamp.ts         the Bandcamp panel, checkout popups, background page reader
+  store.ts            library.json in the user-data folder (atomic writes)
+src/preload/
+  index.ts            the typed bridge for CampAmp's own UI (window.campamp)
+  bandcamp.ts         runs in Bandcamp pages: reads release data, adds the chips
+src/renderer/       React UI (sidebar, Dig, library, playlists, player)
+src/shared/         types, search language, sanitizing, export formats
+scripts/            fixture server, smoke test, icon generator
+tests/              unit tests (node --test)
+```
+
+Security notes: the Bandcamp panel and CampAmp's UI are separate, sandboxed and
+context-isolated; the panel's script has no Node access and its reports are
+re-validated in the main process (only `https` release URLs and Bandcamp's
+`bcbits.com` CDN for images and audio). Bandcamp's pages never see CampAmp's
+API. Payment details are only ever typed into Bandcamp's or PayPal's own pages.
+
+## Known limits
+
+- **Untested against the live site so far.** The page reading targets
+  Bandcamp's long-standing release-page data (`data-tralbum`, JSON-LD), its
+  search result markup, and, for Discover and everything else, any link to an
+  `/album/` or `/track/` page. If Bandcamp changes its markup, chips or details
+  may go missing until `src/preload/bandcamp.ts` is updated.
+- **Bot protection.** Bandcamp shows a JavaScript challenge to some traffic. In
+  the panel that is just a page you pass like in any browser; the background page
+  reader can't show it, so playing a saved release may then fail until you open
+  it in Dig once.
+- **Previews only.** Playback uses the same 128 kbps previews as the website;
+  tracks the artist hasn't made streamable are skipped. Plays in CampAmp may not
+  count in an artist's Bandcamp play stats.
+- **Not affiliated with Bandcamp.** Before a public release, check the name and
+  any artwork against Bandcamp's trademark guidelines.
+
+## Roadmap
+
+- BPM and key analysis (on previews or on purchased downloads)
+- Import your Bandcamp collection and wishlist from your fan page
+- Rekordbox / Serato / Traktor export for purchased files
+- Notes and ratings on releases; smart playlists from saved queries

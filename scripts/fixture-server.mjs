@@ -1,0 +1,208 @@
+// Local stand-in pages for developing CampAmp without hitting bandcamp.com.
+// They copy the *structure* Bandcamp's pages use (search results, release pages
+// with data-tralbum), with made-up releases, generated artwork and test tones.
+//
+//   node scripts/fixture-server.mjs            # serves http://127.0.0.1:4876
+//   CAMPAMP_FIXTURES=http://127.0.0.1:4876 npm run dev
+
+import http from 'node:http';
+
+const PORT = Number(process.env.PORT ?? 4876);
+const ORIGIN = `http://127.0.0.1:${PORT}`;
+
+const words = ['Night', 'Drive', 'Steel', 'Garden', 'Rain', 'Loop', 'Low', 'Tide', 'Sodium', 'Glow', 'Fog', 'Signal', 'Basement', 'Choir', 'Static', 'Bloom', 'Orbit', 'Cellar', 'Echo', 'Field'];
+const artists = ['Kessler Ward', 'Mara Lind', 'Ostra', 'Pale Engine', 'Ruth & the Dials', 'Tamsin Oke', 'Halyard', 'Vesna K'];
+const labels = ['Lowlight Records', 'Pressure Point', 'Self-released', 'Tidal Archive'];
+const tagPool = ['dub techno', 'ambient', 'techno', 'minimal', 'electro', 'house', 'deep house', 'breaks', 'drone', 'jungle', 'downtempo', 'leftfield'];
+const places = ['Berlin, Germany', 'Columbus, Ohio', 'Glasgow, UK', 'Lisbon, Portugal', 'Detroit, Michigan'];
+
+function rng(seed) {
+  // mulberry32
+  let s = (seed * 2654435761) >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
+const releases = Array.from({ length: 36 }, (_, i) => {
+  const r = rng(i + 7);
+  const pick = (list) => list[Math.floor(r() * list.length)];
+  const title = `${pick(words)} ${pick(words)}`;
+  const kind = i % 5 === 4 ? 'track' : 'album';
+  const slug = `${title.toLowerCase().replace(/\W+/g, '-')}-${i}`;
+  const year = 2012 + Math.floor(r() * 14);
+  const tags = [...new Set([pick(tagPool), pick(tagPool), pick(tagPool)])];
+  const trackCount = kind === 'track' ? 1 : 3 + Math.floor(r() * 6);
+  return {
+    i,
+    slug,
+    kind,
+    title,
+    artist: pick(artists),
+    label: pick(labels),
+    location: pick(places),
+    tags,
+    date: new Date(Date.UTC(year, Math.floor(r() * 12), 1 + Math.floor(r() * 27))),
+    price: i % 7 === 0 ? 0 : Math.round((1 + r() * 11) * 100) / 100,
+    nyp: i % 6 === 0,
+    tracks: Array.from({ length: trackCount }, (_, t) => ({
+      title: kind === 'track' ? title : `${pick(words)} ${['Dub', 'Mix', 'Version', 'Study', 'Edit'][t % 5]}`,
+      duration: 150 + Math.floor(r() * 300),
+      streamable: !(i % 9 === 3 && t === 1)
+    }))
+  };
+});
+
+const pathOf = (rel) => `/${rel.kind}/${rel.slug}`;
+const artUrl = (rel) => `${ORIGIN}/art/${rel.i}.svg`;
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+function page(title, body) {
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
+<style>
+body{font:14px/1.45 Georgia,serif;margin:0;background:#fafaf7;color:#222}
+header{padding:10px 24px;background:#e9e6dc;font:600 12px system-ui;letter-spacing:.05em}
+main{padding:24px;max-width:980px;margin:auto}
+a{color:#0b6f8d}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:22px}
+.disc-item img{width:100%;aspect-ratio:1;display:block}
+.disc-item .item-title{font-weight:700;margin-top:6px}
+.disc-item .item-artist{color:#666;font-size:13px}
+li.searchresult{display:flex;gap:16px;padding:14px 0;border-bottom:1px solid #ddd;list-style:none}
+li.searchresult .art img{width:100px;height:100px}
+.itemtype{font:600 10px system-ui;color:#888}
+.heading{font-size:17px}
+.subhead,.released,.tags{font-size:12.5px;color:#555}
+#tralbumArt img{width:300px}
+.tralbum-tags a.tag{display:inline-block;margin-right:6px}
+.buyItem{margin:18px 0;padding:12px;border:1px solid #ccc;width:300px}
+table{border-collapse:collapse;margin-top:12px}td{padding:4px 10px}
+</style></head><body><header>CAMPAMP TEST FIXTURE · made-up releases for local development</header><main>${body}</main></body></html>`;
+}
+
+function card(rel) {
+  return `<div class="disc-item"><a href="${pathOf(rel)}?from=discover"><img src="${artUrl(rel)}" alt="${esc(rel.title)}"></a>
+<a href="${pathOf(rel)}?from=discover"><div class="item-title">${esc(rel.title)}</div></a><div class="item-artist">${esc(rel.artist)}</div></div>`;
+}
+
+function home() {
+  return page('Discover (fixture)', `<h1>Discover</h1><p><a href="/search?q=night">Search "night"</a> · <a href="/search?q=dub">Search "dub"</a></p>
+<div class="grid">${releases.slice(0, 18).map(card).join('')}</div>`);
+}
+
+function search(q) {
+  const term = q.toLowerCase();
+  const hits = releases.filter((r) => [r.title, r.artist, ...r.tags].join(' ').toLowerCase().includes(term));
+  const items = hits
+    .map(
+      (r) => `<li class="searchresult data-search">
+  <a class="artcont" href="${pathOf(r)}?from=search"><div class="art"><img src="${artUrl(r)}"></div></a>
+  <div class="result-info">
+    <div class="itemtype">${r.kind.toUpperCase()}</div>
+    <div class="heading"><a href="${pathOf(r)}?from=search&amp;search_item_id=${r.i}">${esc(r.title)}</a></div>
+    <div class="subhead">${r.kind === 'track' ? `from ${esc(r.title)} ` : ''}by ${esc(r.artist)}</div>
+    <div class="released">released ${r.date.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })}</div>
+    <div class="tags">tags: ${r.tags.join(', ')}</div>
+    <div class="itemurl"><a href="${pathOf(r)}?from=search">${ORIGIN}${pathOf(r)}</a></div>
+  </div></li>`
+    )
+    .join('');
+  const artistRow = `<li class="searchresult data-search"><div class="result-info"><div class="itemtype">ARTIST</div><div class="heading"><a href="/">Some Artist</a></div></div></li>`;
+  return page(`Search: ${q}`, `<h1>Results for “${esc(q)}”</h1><ul class="result-items">${artistRow}${items}</ul>`);
+}
+
+function release(rel) {
+  const tralbum = {
+    url: `${ORIGIN}${pathOf(rel)}`,
+    item_type: rel.kind,
+    artist: rel.artist,
+    album_release_date: rel.date.toUTCString(),
+    current: { title: rel.title, release_date: rel.date.toUTCString(), minimum_price: rel.price },
+    trackinfo: rel.tracks.map((t, n) => ({
+      title: t.title,
+      track_num: n + 1,
+      duration: t.duration,
+      title_link: rel.kind === 'album' ? `/track/${rel.slug}-t${n + 1}` : null,
+      file: t.streamable ? { 'mp3-128': `${ORIGIN}/stream/${rel.i}-${n}.wav?token=${Date.now()}` } : null
+    }))
+  };
+  const ld = {
+    '@context': 'https://schema.org',
+    '@type': rel.kind === 'album' ? 'MusicAlbum' : 'MusicRecording',
+    name: rel.title,
+    byArtist: { name: rel.artist },
+    publisher: { name: rel.label === 'Self-released' ? rel.artist : rel.label },
+    datePublished: rel.date.toUTCString(),
+    keywords: rel.tags,
+    albumRelease: [{ offers: { price: rel.price, priceCurrency: 'USD' } }]
+  };
+  const others = releases.filter((r) => r.i !== rel.i && r.tags.some((t) => rel.tags.includes(t))).slice(0, 6);
+  return page(`${rel.title} | ${rel.artist}`, `
+<meta property="og:image" content="${artUrl(rel)}">
+<script type="application/ld+json">${JSON.stringify(ld)}</script>
+<script type="text/javascript" data-tralbum="${esc(JSON.stringify(tralbum))}" data-band="${esc(JSON.stringify({ name: ld.publisher.name }))}"></script>
+<div id="name-section"><h2>${esc(rel.title)}</h2><h3>by <a href="/">${esc(rel.artist)}</a></h3></div>
+<div id="band-name-location"><span class="location">${esc(rel.location)}</span></div>
+<div id="tralbumArt"><img src="${artUrl(rel)}"></div>
+<div class="buyItem"><h4><button id="buyAlbumLink">Buy Digital ${rel.kind === 'album' ? 'Album' : 'Track'}</button> $${rel.price}</h4>${rel.nyp ? '<span class="buyItemExtra buyItemNyp">name your price</span>' : ''}</div>
+<table id="track_table">${rel.tracks.map((t, n) => `<tr><td>${n + 1}.</td><td><a href="/track/${rel.slug}-t${n + 1}">${esc(t.title)}</a></td><td>${Math.floor(t.duration / 60)}:${String(t.duration % 60).padStart(2, '0')}</td></tr>`).join('')}</table>
+<div class="tralbum-tags">tags: ${rel.tags.map((t) => `<a class="tag" href="/search?q=${encodeURIComponent(t)}">${esc(t)}</a>`).join('')}</div>
+<h3>If you like ${esc(rel.title)}, you may also like:</h3><div class="grid">${others.map(card).join('')}</div>`);
+}
+
+function art(i) {
+  const r = rng(i * 13 + 1);
+  const h = Math.floor(r() * 360);
+  const shapes = Array.from({ length: 6 }, () => `<circle cx="${Math.floor(r() * 300)}" cy="${Math.floor(r() * 300)}" r="${20 + Math.floor(r() * 120)}" fill="hsl(${(h + Math.floor(r() * 120)) % 360} 70% ${30 + Math.floor(r() * 40)}%)" opacity=".75"/>`).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 300 300"><rect width="300" height="300" fill="hsl(${h} 45% 14%)"/>${shapes}</svg>`;
+}
+
+function tone(key) {
+  const [i, n] = key.split('-').map(Number);
+  const rate = 8000;
+  const seconds = 20;
+  const samples = rate * seconds;
+  const buf = Buffer.alloc(44 + samples * 2);
+  buf.write('RIFF', 0); buf.writeUInt32LE(36 + samples * 2, 4); buf.write('WAVEfmt ', 8);
+  buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22); buf.writeUInt32LE(rate, 24);
+  buf.writeUInt32LE(rate * 2, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34); buf.write('data', 36); buf.writeUInt32LE(samples * 2, 40);
+  const freq = 180 + ((i * 7 + n * 3) % 12) * 40;
+  for (let s = 0; s < samples; s++) {
+    const env = Math.min(1, s / 400, (samples - s) / 400) * (0.5 + 0.5 * Math.sin((2 * Math.PI * s) / (rate / 2)));
+    buf.writeInt16LE(Math.round(Math.sin((2 * Math.PI * freq * s) / rate) * 6000 * env), 44 + s * 2);
+  }
+  return buf;
+}
+
+http
+  .createServer((req, res) => {
+    const url = new URL(req.url ?? '/', ORIGIN);
+    const send = (status, type, body) => {
+      res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+      res.end(body);
+    };
+    let m;
+    if (url.pathname === '/') return send(200, 'text/html; charset=utf-8', home());
+    if (url.pathname === '/search') return send(200, 'text/html; charset=utf-8', search(url.searchParams.get('q') ?? ''));
+    if ((m = /^\/art\/(\d+)\.svg$/.exec(url.pathname))) return send(200, 'image/svg+xml', art(Number(m[1])));
+    if ((m = /^\/stream\/(\d+-\d+)\.wav$/.exec(url.pathname))) return send(200, 'audio/wav', tone(m[1]));
+    if ((m = /^\/(album|track)\/([\w-]+)$/.exec(url.pathname.replace(/\/$/, '')))) {
+      const direct = releases.find((r) => r.kind === m[1] && r.slug === m[2]);
+      if (direct) return send(200, 'text/html; charset=utf-8', release(direct));
+      const sub = /^(.*)-t(\d+)$/.exec(m[2]);
+      const parent = sub && releases.find((r) => r.slug === sub[1]);
+      if (parent) {
+        const t = parent.tracks[Number(sub[2]) - 1];
+        if (t) {
+          const single = { ...parent, kind: 'track', slug: m[2], title: t.title, tracks: [t] };
+          return send(200, 'text/html; charset=utf-8', release(single));
+        }
+      }
+    }
+    send(404, 'text/plain', 'Not found');
+  })
+  .listen(PORT, '127.0.0.1', () => console.log(`CampAmp fixtures on ${ORIGIN}`));

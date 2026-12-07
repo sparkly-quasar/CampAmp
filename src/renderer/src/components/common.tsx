@@ -1,0 +1,236 @@
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import type { Card, Library, Release } from '../../../shared/types';
+import { tagCounts, tagTerm, toggleQueryTerm, type Filterable, type MatchContext, type SortKey } from '../../../shared/query';
+import { Icon } from './Icon';
+import { player, releaseItems } from '../player';
+
+export type View =
+  | { name: 'dig' }
+  | { name: 'library' }
+  | { name: 'history' }
+  | { name: 'queue' }
+  | { name: 'playlist'; id: string };
+
+export interface AppContextValue {
+  library: Library;
+  view: View;
+  go(view: View): void;
+  toast(message: string): void;
+  openInDig(url: string): void;
+  matchContext: MatchContext;
+  savedUrls: Set<string>;
+}
+
+export const AppContext = createContext<AppContextValue | null>(null);
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('AppContext missing');
+  return ctx;
+}
+
+function hue(text: string): number {
+  let h = 0;
+  for (const ch of text) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  return h;
+}
+
+export function Art({ src, title, size, className = '' }: { src?: string; title: string; size?: number; className?: string }) {
+  const [failed, setFailed] = useState(false);
+  const style = size ? { width: size, height: size } : undefined;
+  if (src && !failed) {
+    return <img className={`art ${className}`} style={style} src={src} alt="" loading="lazy" draggable={false} onError={() => setFailed(true)} />;
+  }
+  const h = hue(title);
+  return (
+    <div
+      className={`art art-fallback ${className}`}
+      style={{ ...style, background: `linear-gradient(135deg, hsl(${h} 55% 32%), hsl(${(h + 60) % 360} 60% 18%))` }}
+    >
+      <Icon name="dig" size={size ? Math.max(14, size / 3) : 28} />
+    </div>
+  );
+}
+
+export function formatTime(seconds?: number): string {
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return '--:--';
+  const s = Math.floor(seconds);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+}
+
+export function formatPrice(item: { price?: number; currency?: string; nameYourPrice?: boolean }): string | undefined {
+  if (item.nameYourPrice) return item.price ? `${formatMoney(item.price, item.currency)}+` : 'Name your price';
+  if (item.price === undefined) return undefined;
+  if (item.price === 0) return 'Free';
+  return formatMoney(item.price, item.currency);
+}
+
+function formatMoney(price: number, currency?: string): string {
+  try {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency: currency ?? 'USD' }).format(price);
+  } catch {
+    return `${price} ${currency ?? ''}`.trim();
+  }
+}
+
+export function year(item: { releaseDate?: string }): string | undefined {
+  return item.releaseDate?.slice(0, 4);
+}
+
+export const SORT_LABELS: Record<SortKey, string> = {
+  added: 'Recently added',
+  newest: 'Newest releases',
+  oldest: 'Oldest releases',
+  artist: 'Artist A to Z',
+  title: 'Title A to Z',
+  price: 'Lowest price'
+};
+
+const HELP: Array<[string, string]> = [
+  ['dub techno', 'all words, anywhere'],
+  ['"night drive"', 'exact phrase'],
+  ['-ambient', 'leave out'],
+  ['tag:dub|ambient', 'tag is either'],
+  ['-tag:minimal', 'no releases tagged'],
+  ['artist:  label:  loc:', 'search one field'],
+  ['year:2019-2022  year:>2020', 'release year'],
+  ['price:<5  is:nyp  is:free', 'price'],
+  ['type:track  type:album', 'release type'],
+  ['-is:seen  is:saved', 'your history']
+];
+
+export function QueryBar({
+  query,
+  onQuery,
+  sort,
+  onSort,
+  sorts,
+  placeholder,
+  items,
+  children
+}: {
+  query: string;
+  onQuery(q: string): void;
+  sort?: SortKey;
+  onSort?(s: SortKey): void;
+  sorts?: SortKey[];
+  placeholder?: string;
+  items?: Filterable[];
+  children?: ReactNode;
+}) {
+  const [help, setHelp] = useState(false);
+  const tags = useMemo(() => (items ? tagCounts(items, 24) : []), [items]);
+  return (
+    <div className="querybar">
+      <div className="querybar-row">
+        <label className="search-field">
+          <Icon name="search" size={16} />
+          <input
+            value={query}
+            onChange={(e) => onQuery(e.target.value)}
+            placeholder={placeholder ?? 'Filter: words, tag:techno, -tag:ambient, year:>2020, label:…'}
+            spellCheck={false}
+          />
+          {query && (
+            <button className="icon-button small" onClick={() => onQuery('')} title="Clear">
+              <Icon name="close" size={14} />
+            </button>
+          )}
+        </label>
+        <button className={`chip-button ${help ? 'active' : ''}`} onClick={() => setHelp(!help)} title="Search syntax">
+          ?
+        </button>
+        {sorts && onSort && (
+          <select value={sort} onChange={(e) => onSort(e.target.value as SortKey)}>
+            {sorts.map((s) => (
+              <option key={s} value={s}>
+                {SORT_LABELS[s]}
+              </option>
+            ))}
+          </select>
+        )}
+        {children}
+      </div>
+      {help && (
+        <div className="query-help">
+          {HELP.map(([example, meaning]) => (
+            <button key={example} onClick={() => onQuery(`${query} ${example.split('  ')[0]}`.trim())}>
+              <code>{example}</code>
+              <span>{meaning}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {tags.length > 0 && (
+        <div className="tag-cloud" title="Click to require a tag, Alt-click to exclude it">
+          {tags.map(({ tag, count }) => {
+            const include = tagTerm(tag);
+            const exclude = tagTerm(tag, true);
+            const state = query.includes(exclude) ? 'excluded' : query.includes(include) ? 'included' : '';
+            return (
+              <button
+                key={tag}
+                className={`tag ${state}`}
+                onClick={(e) => onQuery(toggleQueryTerm(query, e.altKey || e.shiftKey ? exclude : include))}
+              >
+                {tag}
+                <span>{count}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A release tile for grids. */
+export function ReleaseTile({ release, badge }: { release: Release | Card; badge?: ReactNode }) {
+  const { openInDig } = useApp();
+  const full = release as Release;
+  const meta = [year(release), full.label].filter(Boolean).join(' · ');
+  const play = () => {
+    if ('updatedAt' in release) void player.playQueue(releaseItems(full));
+    else void player.playQueue(releaseItems({ ...release, kind: release.kind ?? 'album', artist: release.artist ?? '', tags: release.tags ?? [], updatedAt: 0 }));
+  };
+  return (
+    <div
+      className="tile"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        void window.campamp.menu.releaseActions(release);
+      }}
+    >
+      <div className="tile-art">
+        <Art src={release.artUrl} title={release.title} />
+        <button className="tile-play" onClick={play} title="Play">
+          <Icon name="play" size={22} />
+        </button>
+        {badge}
+      </div>
+      <button className="tile-title" onClick={() => openInDig(release.url)} title={`Open "${release.title}" in Dig`}>
+        {release.title}
+      </button>
+      <div className="tile-artist">{release.artist}</div>
+      <div className="tile-meta">
+        <span>{meta}</span>
+        <button className="icon-button small" onClick={() => void window.campamp.menu.releaseActions(release)} title="More">
+          <Icon name="more" size={14} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function Empty({ icon, title, children }: { icon: string; title: string; children?: ReactNode }) {
+  return (
+    <div className="empty">
+      <Icon name={icon} size={36} />
+      <h3>{title}</h3>
+      {children && <p>{children}</p>}
+    </div>
+  );
+}

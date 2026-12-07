@@ -1,0 +1,73 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { canonicalReleaseUrl, cleanDate, isBcbitsUrl, mergeRelease, sanitizeReport, sanitizeRelease } from '../src/shared/sanitize.ts';
+
+test('canonical release URLs', () => {
+  assert.equal(canonicalReleaseUrl('https://Artist.Bandcamp.com/album/night-drive/?from=search#x'), 'https://artist.bandcamp.com/album/night-drive');
+  assert.equal(canonicalReleaseUrl('/track/rain', 'https://mara.bandcamp.com/'), 'https://mara.bandcamp.com/track/rain');
+  assert.equal(canonicalReleaseUrl('http://artist.bandcamp.com/album/x'), undefined);
+  assert.equal(canonicalReleaseUrl('https://artist.bandcamp.com/music'), undefined);
+  assert.equal(canonicalReleaseUrl('javascript:alert(1)'), undefined);
+  assert.equal(canonicalReleaseUrl('http://127.0.0.1:4876/album/x', undefined, { devOrigins: ['http://127.0.0.1:4876'] }), 'http://127.0.0.1:4876/album/x');
+});
+
+test('only Bandcamp CDN media', () => {
+  assert.ok(isBcbitsUrl('https://f4.bcbits.com/img/a1_10.jpg'));
+  assert.ok(isBcbitsUrl('https://t4.bcbits.com/stream/abc/mp3-128/1?p=0'));
+  assert.ok(!isBcbitsUrl('https://evil.com/bcbits.com/x.jpg'));
+  assert.ok(!isBcbitsUrl('https://bcbits.com.evil.com/x.jpg'));
+  assert.ok(!isBcbitsUrl('http://f4.bcbits.com/img/a1.jpg'));
+});
+
+test('dates', () => {
+  assert.equal(cleanDate('01 Mar 2021 00:00:00 GMT'), '2021-03-01');
+  assert.equal(cleanDate('March 3, 2023'), '2023-03-03');
+  assert.equal(cleanDate('2020-02-02'), '2020-02-02');
+  assert.equal(cleanDate('not a date'), undefined);
+});
+
+test('release sanitizing drops bad fields', () => {
+  const r = sanitizeRelease({
+    url: 'https://a.bandcamp.com/album/x?y=1',
+    title: '  Night   Drive ',
+    artist: 'Kessler',
+    artUrl: 'https://evil.example/x.jpg',
+    tags: ['Dub Techno', 'dub techno', 5, ''],
+    price: '7.5',
+    currency: 'usd',
+    tracks: [{ title: 'One', duration: 300, streamUrl: 'https://t4.bcbits.com/stream/1' }, { title: '' }, { title: 'Two', streamUrl: 'https://evil/x' }]
+  })!;
+  assert.equal(r.url, 'https://a.bandcamp.com/album/x');
+  assert.equal(r.title, 'Night Drive');
+  assert.equal(r.artUrl, undefined);
+  assert.deepEqual(r.tags, ['dub techno']);
+  assert.equal(r.price, 7.5);
+  assert.equal(r.currency, 'USD');
+  assert.equal(r.tracks!.length, 2);
+  assert.equal(r.tracks![0].streamUrl, 'https://t4.bcbits.com/stream/1');
+  assert.equal(r.tracks![1].streamUrl, undefined);
+});
+
+test('merge keeps stored details and never stores stream links', () => {
+  const stored = sanitizeRelease({ url: 'https://a.bandcamp.com/album/x', title: 'X', tags: ['ambient'], label: 'L' })!;
+  const fresh = sanitizeRelease({ url: 'https://a.bandcamp.com/album/x', title: 'X2', tags: [], tracks: [{ title: 'One', streamUrl: 'https://t4.bcbits.com/s' }] })!;
+  const merged = mergeRelease(stored, fresh);
+  assert.equal(merged.title, 'X2');
+  assert.deepEqual(merged.tags, ['ambient']);
+  assert.equal(merged.label, 'L');
+  assert.equal(merged.tracks![0].streamUrl, undefined);
+});
+
+test('page reports dedupe cards and reject junk', () => {
+  const report = sanitizeReport({
+    url: 'https://bandcamp.com/search?q=x',
+    cards: [
+      { url: 'https://a.bandcamp.com/album/x', title: 'X' },
+      { url: 'https://a.bandcamp.com/album/x/', title: 'X again' },
+      { url: 'https://a.bandcamp.com/merch', title: 'Shirt' },
+      { url: 'https://b.bandcamp.com/track/y', title: '' }
+    ]
+  })!;
+  assert.equal(report.cards.length, 1);
+  assert.equal(sanitizeReport({ url: 'file:///etc/passwd', cards: [] }), undefined);
+});

@@ -9,7 +9,7 @@
 //   year:2021  year:2018-2021  year:>2020  year:<=1999
 //   type:album  type:track
 //   price:<5  price:0  is:nyp  is:free
-//   is:seen  is:saved  is:owned  is:wishlist  -is:owned
+//   is:seen  is:saved  is:owned  is:wishlist  -is:owned  is:downloaded
 
 export interface Filterable {
   url: string;
@@ -29,10 +29,12 @@ export interface MatchContext {
   isSaved(url: string): boolean;
   isOwned?(url: string): boolean;
   isWishlisted?(url: string): boolean;
+  /** Has matched music files on this computer. */
+  isDownloaded?(url: string): boolean;
 }
 
-type Flag = 'seen' | 'saved' | 'nyp' | 'free' | 'owned' | 'wishlist';
-const FLAGS = new Set<Flag>(['seen', 'saved', 'nyp', 'free', 'owned', 'wishlist']);
+type Flag = 'seen' | 'saved' | 'nyp' | 'free' | 'owned' | 'wishlist' | 'downloaded';
+const FLAGS = new Set<Flag>(['seen', 'saved', 'nyp', 'free', 'owned', 'wishlist', 'downloaded']);
 
 type TextField = 'any' | 'tag' | 'artist' | 'label' | 'title' | 'loc' | 'type';
 type NumField = 'year' | 'price';
@@ -207,6 +209,8 @@ function clauseMatches(item: Filterable, clause: Clause, ctx?: MatchContext): bo
           return !!ctx?.isOwned?.(item.url);
         case 'wishlist':
           return !!ctx?.isWishlisted?.(item.url);
+        case 'downloaded':
+          return !!ctx?.isDownloaded?.(item.url);
       }
   }
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BrowserState, Card, Library, PageReport, SyncState } from '../../shared/types';
+import type { LocalState } from '../../shared/local';
 import { isOwned as ownedIn } from '../../shared/types';
 import type { MatchContext } from '../../shared/query';
 import { AppContext, type AppContextValue, type View } from './components/common';
@@ -7,6 +8,7 @@ import { Sidebar } from './components/Sidebar';
 import { PlayerBar } from './components/PlayerBar';
 import { DigView } from './views/DigView';
 import { Welcome } from './views/Welcome';
+import { LocalView } from './views/LocalView';
 import { FanView, HistoryView, PlaylistView, QueueView } from './views/LibraryViews';
 import { player } from './player';
 
@@ -21,6 +23,7 @@ export function App() {
   const [session, setSession] = useState<Map<string, Card>>(() => new Map());
   const [toasts, setToasts] = useState<string[]>([]);
   const [sync, setSync] = useState<SyncState>({ running: false, loaded: 0 });
+  const [local, setLocal] = useState<LocalState>({ sources: [], files: 0, downloaded: {} });
   /** The first-run setup is showing. */
   const [welcome, setWelcome] = useState(false);
   const omniboxRef = useRef<HTMLInputElement>(null);
@@ -50,7 +53,9 @@ export function App() {
     });
     void api.browser.getPage().then((r) => r && setReport(r));
     void api.account.syncState().then(setSync);
+    void api.local.state().then(setLocal);
     const offs = [
+      api.local.onChange(setLocal),
       api.library.onChange(setLibrary),
       api.browser.onState(setBrowserState),
       api.account.onSync((state) => {
@@ -82,7 +87,7 @@ export function App() {
           setView({ name: 'dig' });
           pendingFocus.current = true;
           requestAnimationFrame(() => omniboxRef.current?.focus());
-        } else if (['dig', 'collection', 'wishlist', 'history', 'queue'].includes(target)) {
+        } else if (['dig', 'collection', 'wishlist', 'history', 'queue', 'local'].includes(target)) {
           setView({ name: target } as View);
         }
       })
@@ -120,14 +125,16 @@ export function App() {
     [library]
   );
   const isOwned = useCallback((url: string) => !!library && ownedIn(library, url), [library]);
+  const isDownloaded = useCallback((url: string) => !!local.downloaded[url], [local]);
   const matchContext = useMemo<MatchContext>(
     () => ({
       isSeen: (url) => !!library?.seen[url],
       isSaved: (url) => savedUrls.has(url),
       isOwned,
-      isWishlisted: (url) => !!library?.wishlist[url]
+      isWishlisted: (url) => !!library?.wishlist[url],
+      isDownloaded
     }),
-    [library, savedUrls, isOwned]
+    [library, savedUrls, isOwned, isDownloaded]
   );
   const sessionCards = useMemo(() => [...session.values()], [session]);
   const known = useMemo(() => {
@@ -155,7 +162,7 @@ export function App() {
     );
   }
 
-  const ctx: AppContextValue = { library, view, go, toast, openInDig, matchContext, savedUrls, isOwned, sync };
+  const ctx: AppContextValue = { library, view, go, toast, openInDig, matchContext, savedUrls, isOwned, sync, local, isDownloaded };
 
   return (
     <AppContext.Provider value={ctx}>
@@ -171,7 +178,8 @@ export function App() {
               omniboxRef={omniboxRef}
             />
           )}
-          {view.name === 'collection' && <FanView key="collection" tab="collection" />}
+          {view.name === 'collection' && <FanView key={`collection:${view.query ?? ''}`} tab="collection" initialQuery={view.query} />}
+          {view.name === 'local' && <LocalView />}
           {view.name === 'wishlist' && <FanView key="wishlist" tab="wishlist" />}
           {view.name === 'history' && <HistoryView known={known} />}
           {view.name === 'queue' && <QueueView />}

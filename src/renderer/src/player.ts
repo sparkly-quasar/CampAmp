@@ -3,6 +3,7 @@
 
 import { useSyncExternalStore } from 'react';
 import type { PlaylistEntry, QueueItem, Release, TrackInfo } from '../../shared/types';
+import type { LocalFile } from '../../shared/local';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
@@ -18,6 +19,8 @@ export interface PlayerState {
   shuffle: boolean;
   repeat: RepeatMode;
   message?: string;
+  /** Playing your own file from this computer, rather than Bandcamp's preview. */
+  fromFile?: boolean;
 }
 
 function shuffled<T>(items: T[]): T[] {
@@ -92,6 +95,17 @@ function findTrack(release: Release, item: QueueItem): TrackInfo | undefined {
   return tracks.find((t) => t.title.toLowerCase() === lower) ?? (release.kind === 'track' ? tracks[0] : undefined);
 }
 
+const loose = (text: string | undefined) => (text ?? '').toLowerCase().replace(/\s*[([][^)\]]*[)\]]/g, '').replace(/[^\p{L}\p{N}]+/gu, '');
+
+function findLocal(files: LocalFile[], item: QueueItem): LocalFile | undefined {
+  const title = loose(item.title);
+  return (
+    (item.trackNum !== undefined ? files.find((f) => f.trackNum === item.trackNum && loose(f.title) === title) : undefined) ??
+    files.find((f) => loose(f.title) === title) ??
+    (files.length === 1 && loose(item.title) === loose(item.releaseTitle) ? files[0] : undefined)
+  );
+}
+
 class Player {
   private audio = new Audio();
   private listeners = new Set<() => void>();
@@ -99,6 +113,9 @@ class Player {
   private retried = false;
   private skips = 0;
   private volumeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Local files that wouldn't play (a codec Chromium lacks): Bandcamp's preview plays instead. */
+  private badFiles = new Set<string>();
+  private currentFile: string | undefined;
   state: PlayerState = {
     queue: [],
     index: -1,
@@ -199,6 +216,43 @@ class Player {
     this.audio.pause();
     this.set({ index, loading: true, position: 0, duration: item.duration ?? 0, message: undefined });
 
+    // Your own file first, when one is matched and playable.
+    const files = (await window.campamp.local.files(item.releaseUrl)).filter((f) => f.playable && !this.badFiles.has(f.src));
+    if (token !== this.loadToken) return;
+    if (files.length) {
+      if (item.expand) {
+        const base = item;
+        const expanded: QueueItem[] = files.map((f) => ({
+          key: nextKey(),
+          releaseUrl: base.releaseUrl,
+          releaseTitle: base.releaseTitle,
+          artist: base.artist,
+          artUrl: base.artUrl,
+          title: f.title,
+          trackNum: f.trackNum,
+          duration: f.duration
+        }));
+        const queue = [...this.state.queue];
+        queue.splice(index, 1, ...expanded);
+        item = expanded[0];
+        this.set({ queue });
+      }
+      const file = findLocal(files, item);
+      if (file) {
+        this.audio.src = file.src;
+        this.currentFile = file.src;
+        this.set({ fromFile: true, duration: file.duration ?? item.duration ?? 0 });
+        this.setMediaMetadata(item);
+        try {
+          await this.audio.play();
+        } catch (error) {
+          if ((error as DOMException)?.name !== 'AbortError') void this.onError();
+        }
+        return;
+      }
+    }
+    this.set({ fromFile: false });
+
     const release = await window.campamp.player.resolve(item.releaseUrl, force);
     if (token !== this.loadToken) return;
     if (!release) {
@@ -234,6 +288,12 @@ class Player {
 
   private async onError(): Promise<void> {
     if (!this.current || !this.audio.src) return;
+    if (this.state.fromFile) {
+      // The file wouldn't decode: play Bandcamp's preview of it instead.
+      if (this.currentFile) this.badFiles.add(this.currentFile);
+      await this.load(this.state.index);
+      return;
+    }
     if (!this.retried) {
       // The preview link has probably expired: read the page again.
       this.retried = true;

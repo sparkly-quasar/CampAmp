@@ -30,6 +30,15 @@ const api: CampAmpApi = {
     syncState: () => ipcRenderer.invoke('account:sync-state'),
     onSync: (listener) => subscribe('sync:state', listener)
   },
+  local: {
+    state: () => ipcRenderer.invoke('local:state'),
+    onChange: (listener) => subscribe('local:changed', listener),
+    addFolder: () => ipcRenderer.invoke('local:add-folder'),
+    addAppleMusic: () => ipcRenderer.invoke('local:add-apple-music'),
+    remove: (id) => ipcRenderer.invoke('local:remove', id),
+    rescan: (id) => ipcRenderer.invoke('local:rescan', id),
+    files: (url) => ipcRenderer.invoke('local:files', url)
+  },
   playlists: {
     create: (name, kind) => ipcRenderer.invoke('playlist:create', name, kind),
     addMany: (id, urls) => ipcRenderer.invoke('playlist:add-many', id, urls),

@@ -35,6 +35,9 @@
     ],
     "mac": {
       "category": "public.app-category.music",
+      "extendInfo": {
+        "NSAppleMusicUsageDescription": "CampAmp reads your Apple Music library to find the Bandcamp releases you already have as files, and to play them."
+      },
       "target": [
         "dmg",
         "zip"
@@ -63,6 +66,7 @@
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
+    "music-metadata": "^13.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^7.0.2",

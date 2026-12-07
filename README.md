@@ -42,6 +42,19 @@ Bandcamp panel, read the way a browser extension would.
   first, so new purchases show up without a full sync. It only adds; a full
   Sync is what notices items that left. Turn it off with *Check on launch* in
   Collection, or run it any time from *File → Check Bandcamp for New Items*.
+- **Local files**: point CampAmp at the folders your music lives in (it keeps
+  watching them), and on a Mac, connect the Apple Music library too. It reads
+  tags only, never changing a file, and matches files to your Bandcamp releases:
+  albums by album title plus artist (or the `artist.bandcamp.com` address
+  Bandcamp writes in a download's comment), single tracks by title plus artist.
+  Files without tags fall back to Bandcamp's download naming, `Artist - Album -
+  01 Title`. Matched releases get an *On disk* badge, `is:downloaded` works in
+  every search, and they play from your file at full quality (FLAC, WAV, MP3,
+  AAC; for formats the player can't decode, like AIFF, Bandcamp's preview plays
+  instead). Online-only cloud files (Dropbox, iCloud) are matched by name, so
+  nothing is downloaded just to read tags. The Apple Music library is read
+  through Apple's own read-only iTunesLibrary framework; a packaged Mac build
+  asks permission the first time.
 - **Playlists are for music you own.** CampAmp refuses to add something that
   isn't in your collection to a playlist (a single track counts as owned when you
   own its album). Filter your collection and click *Make playlist from these*.
@@ -82,6 +95,7 @@ Used by the library, playlists, history and the dig session.
 | `type:album` `type:track` | release type |
 | `is:owned` `-is:owned` | in your Bandcamp collection, or not |
 | `is:wishlist` | on your Bandcamp wishlist |
+| `is:downloaded` `-is:downloaded` | has music files on this computer, or not |
 | `-is:seen` `is:saved` | your history |
 
 Click a tag in the tag cloud to require it; Alt-click (or Shift-click) to exclude it.
@@ -144,6 +158,7 @@ src/main/           Electron main process
   index.ts            window, menus, IPC (every message is checked)
   bandcamp.ts         the Bandcamp panel, checkout popups, background page reader
   store.ts            library.json in the user-data folder (atomic writes)
+  local.ts            music files on this computer: watched folders, Apple Music, the campamp-local:// player URLs
 src/preload/
   index.ts            the typed bridge for CampAmp's own UI (window.campamp)
   bandcamp.ts         runs in Bandcamp pages: reads release and fan-page data,

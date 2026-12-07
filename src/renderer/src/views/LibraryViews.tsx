@@ -49,9 +49,9 @@ function LinkAccount() {
   );
 }
 
-export function FanView({ tab }: { tab: FanTab }) {
+export function FanView({ tab, initialQuery }: { tab: FanTab; initialQuery?: string }) {
   const { library, matchContext, sync, toast, go } = useApp();
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initialQuery ?? '');
   const [sort, setSort] = useState<SortKey>('added');
   const [layout, setLayout] = useState<'grid' | 'list'>('grid');
   const items = library[tab];

@@ -61,7 +61,7 @@ function ListGroup({
 }
 
 export function Sidebar({ toasts }: { toasts: string[] }) {
-  const { library, view, go, sync } = useApp();
+  const { library, view, go, sync, local } = useApp();
   const nav: Array<{ view: View; icon: string; label: string; count?: number; busy?: boolean }> = [
     { view: { name: 'dig' }, icon: 'dig', label: 'Dig' },
     {
@@ -78,7 +78,14 @@ export function Sidebar({ toasts }: { toasts: string[] }) {
       count: Object.keys(library.wishlist).length,
       busy: sync.running && sync.tab === 'wishlist'
     },
-    { view: { name: 'history' }, icon: 'history', label: 'History', count: Object.keys(library.seen).length }
+    { view: { name: 'history' }, icon: 'history', label: 'History', count: Object.keys(library.seen).length },
+    {
+      view: { name: 'local' },
+      icon: 'download',
+      label: 'Local files',
+      count: Object.keys(local.downloaded).length,
+      busy: !!local.scanning
+    }
   ];
   const playlists = library.playlists.filter((p) => p.kind === 'playlist');
   const wishlists = [

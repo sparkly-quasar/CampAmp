@@ -27,7 +27,14 @@ export function PlayerBar() {
               <Art src={item.artUrl} title={item.releaseTitle} size={56} />
             </button>
             <div className="player-text">
-              <strong title={item.title}>{item.title}</strong>
+              <strong title={item.title}>
+                {item.title}
+                {state.fromFile && (
+                  <em className="from-file" title="Playing your own file from this computer, not Bandcamp's preview">
+                    file
+                  </em>
+                )}
+              </strong>
               <span title={`${item.artist} · ${item.releaseTitle}`}>
                 {item.artist} · <button className="link" onClick={() => openInDig(item.releaseUrl)}>{item.releaseTitle}</button>
               </span>

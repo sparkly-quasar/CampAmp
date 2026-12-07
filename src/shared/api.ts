@@ -14,6 +14,7 @@ import type {
   SaveResult,
   SyncState
 } from './types.ts';
+import type { LocalFile, LocalState } from './local.ts';
 
 export interface CampAmpApi {
   library: {
@@ -39,6 +40,19 @@ export interface CampAmpApi {
     quickSync(): Promise<void>;
     syncState(): Promise<SyncState>;
     onSync(listener: (state: SyncState) => void): () => void;
+  };
+  local: {
+    state(): Promise<LocalState>;
+    onChange(listener: (state: LocalState) => void): () => void;
+    /** Pick a folder to watch (native dialog). */
+    addFolder(): Promise<void>;
+    /** macOS: read the Apple Music library. */
+    addAppleMusic(): Promise<void>;
+    /** Asks first. */
+    remove(id: string): Promise<void>;
+    rescan(id?: string): Promise<void>;
+    /** Files on this computer matched to a release, in track order. */
+    files(releaseUrl: string): Promise<LocalFile[]>;
   };
   playlists: {
     create(name: string, kind: PlaylistKind): Promise<string>;

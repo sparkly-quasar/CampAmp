@@ -1,16 +1,18 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import type { Card, Library, Release, SyncState } from '../../../shared/types';
+import type { LocalState } from '../../../shared/local';
 import { tagCounts, tagTerm, toggleQueryTerm, type Filterable, type MatchContext, type SortKey } from '../../../shared/query';
 import { Icon } from './Icon';
 import { player, releaseItems } from '../player';
 
 export type View =
   | { name: 'dig' }
-  | { name: 'collection' }
+  | { name: 'collection'; query?: string }
   | { name: 'wishlist' }
   | { name: 'history' }
   | { name: 'queue' }
-  | { name: 'playlist'; id: string };
+  | { name: 'playlist'; id: string }
+  | { name: 'local' };
 
 export interface AppContextValue {
   library: Library;
@@ -22,6 +24,9 @@ export interface AppContextValue {
   savedUrls: Set<string>;
   isOwned(url: string): boolean;
   sync: SyncState;
+  /** Music files on this computer. */
+  local: LocalState;
+  isDownloaded(url: string): boolean;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);
@@ -104,6 +109,7 @@ const HELP: Array<[string, string]> = [
   ['type:track  type:album', 'release type'],
   ['is:owned  -is:owned', 'in your collection'],
   ['is:wishlist', 'on your Bandcamp wishlist'],
+  ['is:downloaded', 'has music files on this computer'],
   ['-is:seen  is:saved', 'your history']
 ];
 
@@ -194,8 +200,9 @@ export function QueryBar({
 
 /** A release tile for grids. */
 export function ReleaseTile({ release, badge }: { release: Release | Card; badge?: ReactNode }) {
-  const { openInDig, isOwned } = useApp();
+  const { openInDig, isOwned, isDownloaded } = useApp();
   const owned = isOwned(release.url);
+  const onDisk = isDownloaded(release.url);
   const full = release as Release;
   const meta = [year(release), full.label].filter(Boolean).join(' · ');
   const play = () => {
@@ -216,12 +223,15 @@ export function ReleaseTile({ release, badge }: { release: Release | Card; badge
           <Icon name="play" size={22} />
         </button>
         {owned ? (
-          <span className="tile-badge owned">Owned</span>
+          <span className="tile-badge owned" title={onDisk ? 'In your Bandcamp collection, with files on this computer' : undefined}>
+            {onDisk ? 'Owned · on disk' : 'Owned'}
+          </span>
         ) : (
           <button className="tile-buy" onClick={() => void window.campamp.browser.buy(release.url)} title="Buy on Bandcamp">
             <Icon name="cart" size={15} />
           </button>
         )}
+        {!owned && onDisk && <span className="tile-badge disk">On disk</span>}
         {badge}
       </div>
       <button className="tile-title" onClick={() => openInDig(release.url)} title={`Open "${release.title}" in Dig`}>

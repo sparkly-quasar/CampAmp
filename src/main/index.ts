@@ -1,9 +1,13 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, protocol, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import { createReadStream } from 'node:fs';
+import { Readable } from 'node:stream';
 import { promises as fs } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { BackgroundReader, BandcampPanel, configureBandcampSession } from './bandcamp.ts';
 import { LibraryStore } from './store.ts';
+import { LOCAL_SCHEME, LocalLibrary } from './local.ts';
+import { extensionOf } from '../shared/local.ts';
 import { exportPlaylist, parseImport, toLibraryJson } from '../shared/export.ts';
 import {
   canonicalReleaseUrl,
@@ -41,12 +45,19 @@ const searchUrl = (q: string) => `${BANDCAMP_ORIGIN}/search?q=${encodeURICompone
 
 if (process.env.CAMPAMP_USER_DATA && !app.isPackaged) app.setPath('userData', process.env.CAMPAMP_USER_DATA);
 
+// Matched music files on this computer reach the player through this scheme, on
+// CampAmp's own window only (the Bandcamp panel's session never has it).
+protocol.registerSchemesAsPrivileged([
+  { scheme: LOCAL_SCHEME, privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } }
+]);
+
 const STREAM_TTL_MS = 20 * 60 * 1000;
 
 let mainWindow: BrowserWindow | undefined;
 let panel: BandcampPanel | undefined;
 let reader: BackgroundReader | undefined;
 let store: LibraryStore;
+let local: LocalLibrary;
 let lastReport: PageReport | undefined;
 let lastSeenUrl: string | undefined;
 /** A release to show Bandcamp's buy button for once its page has loaded. */
@@ -196,6 +207,13 @@ async function releaseMenu(release: Release): Promise<void> {
     });
   }
   if (!owned) items.push({ label: 'Buy on Bandcamp', click: () => openForBuying(release.url) });
+  const onDisk = local?.firstPath(release.url);
+  if (onDisk) {
+    items.push({
+      label: process.platform === 'darwin' ? 'Show File in Finder' : 'Show File in Folder',
+      click: () => shell.showItemInFolder(onDisk)
+    });
+  }
   items.push(
     { type: 'separator' },
     { label: 'Open in Browser', click: () => void shell.openExternal(release.url) },
@@ -520,6 +538,74 @@ function registerUiHandlers(): void {
   });
 }
 
+// ---------- music files on this computer ----------
+
+const AUDIO_TYPES: Record<string, string> = {
+  '.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.aif': 'audio/aiff', '.aiff': 'audio/aiff'
+};
+
+/** Serves one matched file, with byte ranges so the player can seek. */
+async function serveLocalFile(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const id = url.hostname === 'file' ? url.pathname.replace(/^\//, '') : '';
+  const filePath = /^[0-9a-f]{20}$/.test(id) ? local.matchedPath(id) : undefined;
+  if (!filePath) return new Response('Not found', { status: 404 });
+  const stat = await fs.stat(filePath).catch(() => undefined);
+  if (!stat?.isFile()) return new Response('Not found', { status: 404 });
+  const type = AUDIO_TYPES[extensionOf(filePath)] ?? 'application/octet-stream';
+  const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') ?? '');
+  let start = 0;
+  let end = stat.size - 1;
+  if (range && (range[1] || range[2])) {
+    if (range[1]) {
+      start = Number(range[1]);
+      if (range[2]) end = Math.min(Number(range[2]), end);
+    } else start = Math.max(0, stat.size - Number(range[2]));
+    if (start > end) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${stat.size}` } });
+  }
+  const body = Readable.toWeb(createReadStream(filePath, { start, end })) as ReadableStream;
+  const headers: Record<string, string> = { 'Content-Type': type, 'Content-Length': String(end - start + 1), 'Accept-Ranges': 'bytes' };
+  if (range) headers['Content-Range'] = `bytes ${start}-${end}/${stat.size}`;
+  return new Response(body, { status: range ? 206 : 200, headers });
+}
+
+function registerLocalHandlers(): void {
+  protocol.handle(LOCAL_SCHEME, serveLocalFile);
+  handle('local:state', () => local.state());
+  handle('local:add-folder', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Choose a music folder for CampAmp to watch',
+      buttonLabel: 'Watch Folder',
+      properties: ['openDirectory']
+    });
+    if (canceled || !filePaths[0]) return;
+    try {
+      await local.addFolder(filePaths[0]);
+    } catch (error) {
+      notice(error instanceof Error ? error.message : String(error));
+    }
+  });
+  handle('local:add-apple-music', () => {
+    if (process.platform === 'darwin') local.addAppleMusic();
+  });
+  handle('local:remove', async (id: unknown) => {
+    const source = local.state().sources.find((s) => s.id === id);
+    if (!source) return;
+    const { response } = await dialog.showMessageBox(mainWindow!, {
+      type: 'question',
+      buttons: ['Stop Watching', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      message: source.kind === 'apple-music' ? 'Disconnect the Apple Music library?' : `Stop watching "${path.basename(source.path ?? '')}"?`,
+      detail: 'CampAmp forgets these files. Nothing on disk or in Apple Music changes.'
+    });
+    if (response === 0) local.removeSource(source.id);
+  });
+  handle('local:rescan', (id?: unknown) => local.scan(typeof id === 'string' ? id : undefined));
+  handle('local:files', (url: unknown) => (typeof url === 'string' ? local.filesFor(url) : []));
+}
+
 function handleFanPage(fan: NonNullable<PageReport['fan']>): void {
   const account = store.get().account;
   if (!account) {
@@ -675,6 +761,7 @@ function createWindow(): void {
     }
   });
   mainWindow.once('ready-to-show', () => mainWindow?.show());
+  mainWindow.on('focus', () => local?.refreshAppleMusic());
 
   const contents = mainWindow.webContents;
   contents.on('will-navigate', (event) => event.preventDefault());
@@ -714,10 +801,19 @@ app.whenReady().then(async () => {
   app.setName('CampAmp');
   store = new LibraryStore(path.join(app.getPath('userData'), 'library.json'));
   await store.load();
+  local = new LocalLibrary(path.join(app.getPath('userData'), 'local-library.json'), (state) => sendToUi('local:changed', state));
+  await local.load();
+  local.setReleases(Object.values(store.get().releases));
+  let rematchTimer: ReturnType<typeof setTimeout> | undefined;
   store.onChange((library) => {
     sendToUi('library:changed', library);
     panel?.contents.send('campamp:refresh');
+    // New releases (a sync, a save) may have files on disk.
+    clearTimeout(rematchTimer);
+    rematchTimer = setTimeout(() => local.setReleases(Object.values(store.get().releases)), 800);
   });
+  registerLocalHandlers();
+  local.start();
   configureBandcampSession();
   registerUiHandlers();
   registerPanelHandlers();
@@ -737,7 +833,7 @@ let flushed = false;
 app.on('before-quit', (event) => {
   if (flushed || !store) return;
   event.preventDefault();
-  void store.flush().finally(() => {
+  void Promise.all([store.flush(), local?.stop()]).finally(() => {
     flushed = true;
     app.quit();
   });

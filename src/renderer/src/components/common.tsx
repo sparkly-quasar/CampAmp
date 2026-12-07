@@ -1,12 +1,13 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
-import type { Card, Library, Release } from '../../../shared/types';
+import type { Card, Library, Release, SyncState } from '../../../shared/types';
 import { tagCounts, tagTerm, toggleQueryTerm, type Filterable, type MatchContext, type SortKey } from '../../../shared/query';
 import { Icon } from './Icon';
 import { player, releaseItems } from '../player';
 
 export type View =
   | { name: 'dig' }
-  | { name: 'library' }
+  | { name: 'collection' }
+  | { name: 'wishlist' }
   | { name: 'history' }
   | { name: 'queue' }
   | { name: 'playlist'; id: string };
@@ -19,6 +20,8 @@ export interface AppContextValue {
   openInDig(url: string): void;
   matchContext: MatchContext;
   savedUrls: Set<string>;
+  isOwned(url: string): boolean;
+  sync: SyncState;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);
@@ -99,6 +102,8 @@ const HELP: Array<[string, string]> = [
   ['year:2019-2022  year:>2020', 'release year'],
   ['price:<5  is:nyp  is:free', 'price'],
   ['type:track  type:album', 'release type'],
+  ['is:owned  -is:owned', 'in your collection'],
+  ['is:wishlist', 'on your Bandcamp wishlist'],
   ['-is:seen  is:saved', 'your history']
 ];
 
@@ -189,7 +194,8 @@ export function QueryBar({
 
 /** A release tile for grids. */
 export function ReleaseTile({ release, badge }: { release: Release | Card; badge?: ReactNode }) {
-  const { openInDig } = useApp();
+  const { openInDig, isOwned } = useApp();
+  const owned = isOwned(release.url);
   const full = release as Release;
   const meta = [year(release), full.label].filter(Boolean).join(' · ');
   const play = () => {
@@ -209,6 +215,13 @@ export function ReleaseTile({ release, badge }: { release: Release | Card; badge
         <button className="tile-play" onClick={play} title="Play">
           <Icon name="play" size={22} />
         </button>
+        {owned ? (
+          <span className="tile-badge owned">Owned</span>
+        ) : (
+          <button className="tile-buy" onClick={() => void window.campamp.browser.buy(release.url)} title="Buy on Bandcamp">
+            <Icon name="cart" size={15} />
+          </button>
+        )}
         {badge}
       </div>
       <button className="tile-title" onClick={() => openInDig(release.url)} title={`Open "${release.title}" in Dig`}>
@@ -223,6 +236,30 @@ export function ReleaseTile({ release, badge }: { release: Release | Card; badge
       </div>
     </div>
   );
+}
+
+export function timeAgo(at?: number): string {
+  if (!at) return 'never';
+  const minutes = Math.round((Date.now() - at) / 60000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  return new Date(at).toLocaleDateString(undefined, { dateStyle: 'medium' });
+}
+
+/** Explain a refused save in a toast. Returns true when something was added. */
+export function reportSave(
+  toast: (m: string) => void,
+  result: { added: number; refused?: string },
+  title: string,
+  where: string
+): boolean {
+  if (result.refused === 'not-owned') toast(`Playlists are for music you own. Put "${title}" on a wishlist instead.`);
+  else if (result.refused === 'owned') toast(`You already own "${title}". Add it to a playlist instead.`);
+  else if (result.added) toast(`Added "${title}" to ${where}`);
+  else toast(`"${title}" is already in ${where}`);
+  return result.added > 0;
 }
 
 export function Empty({ icon, title, children }: { icon: string; title: string; children?: ReactNode }) {

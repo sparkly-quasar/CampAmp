@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BrowserState, Card, PageReport } from '../../../shared/types';
 import { filterItems, sortItems, type SortKey } from '../../../shared/query';
 import { Icon } from '../components/Icon';
-import { Art, QueryBar, formatPrice, formatTime, useApp, year } from '../components/common';
+import { Art, QueryBar, formatPrice, formatTime, reportSave, useApp, year } from '../components/common';
 import { player, releaseItems } from '../player';
 
 /** The area the Bandcamp panel is drawn over; reports its position to the main process. */
@@ -108,9 +108,76 @@ function Toolbar({ state, omniboxRef }: { state?: BrowserState; omniboxRef: Reac
   );
 }
 
+/** On a fan page: offer to link it, or show the sync's progress. */
+function FanBar({ report }: { report: PageReport }) {
+  const { library, sync } = useApp();
+  const fan = report.fan!;
+  const account = library.account;
+  const tabLabel = fan.tab === 'collection' ? 'collection' : 'wishlist';
+  if (sync.running) {
+    const pct = sync.expected ? Math.min(100, Math.round((sync.loaded / sync.expected) * 100)) : undefined;
+    return (
+      <div className="now-viewing fan">
+        <i className="spinner" />
+        <div className="nv-text">
+          <strong>
+            Syncing your {sync.tab}: {sync.loaded}
+            {sync.expected ? ` of ${sync.expected}` : ''} loaded
+          </strong>
+          <div className="progress">
+            <div style={{ width: pct !== undefined ? `${pct}%` : '35%' }} className={pct === undefined ? 'indeterminate' : ''} />
+          </div>
+        </div>
+        <button className="button" onClick={() => void window.campamp.account.stopSync()}>
+          Stop
+        </button>
+      </div>
+    );
+  }
+  if (!account) {
+    return (
+      <div className="now-viewing fan">
+        <Icon name="library" size={20} />
+        <div className="nv-text">
+          <strong>This is the Bandcamp fan page of {fan.username}.</strong>
+          <span className="subtle">Link it if it's yours, and CampAmp will keep your collection and wishlist in step.</span>
+        </div>
+        <button className="button primary" onClick={() => void window.campamp.account.link(fan.username)}>
+          It's mine, link it
+        </button>
+      </div>
+    );
+  }
+  if (account.username !== fan.username) {
+    return (
+      <div className="now-viewing listing">
+        <Icon name="library" size={18} />
+        <span>
+          {fan.username}'s {tabLabel}: {fan.items.length} releases loaded. Chips let you save them to a wishlist.
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div className="now-viewing fan">
+      <Icon name="library" size={20} />
+      <div className="nv-text">
+        <strong>Your {tabLabel}</strong>
+        <span className="subtle">
+          {fan.items.length} loaded on this page{fan.expected ? ` of ${fan.expected}` : ''}. Sync loads everything.
+        </span>
+      </div>
+      <button className="button primary" onClick={() => void window.campamp.account.sync()}>
+        <Icon name="reload" size={16} /> Sync everything
+      </button>
+    </div>
+  );
+}
+
 function NowViewing({ report }: { report?: PageReport }) {
-  const { savedUrls, toast } = useApp();
+  const { savedUrls, toast, isOwned, library } = useApp();
   const release = report?.release;
+  if (report?.fan) return <FanBar report={report} />;
   if (!release) {
     const count = report?.cards.length ?? 0;
     return (
@@ -124,6 +191,8 @@ function NowViewing({ report }: { report?: PageReport }) {
       </div>
     );
   }
+  const owned = isOwned(release.url) || (!!release.albumUrl && !!library.collection[release.albumUrl]);
+  const onWishlist = !!library.wishlist[release.url];
   const saved = savedUrls.has(release.url);
   const duration = release.tracks?.reduce((sum, t) => sum + (t.duration ?? 0), 0);
   const price = formatPrice(release);
@@ -134,6 +203,12 @@ function NowViewing({ report }: { report?: PageReport }) {
     release.label,
     release.location
   ].filter(Boolean);
+  const addToList = async (kind: 'playlist' | 'wishlist') => {
+    const id = await window.campamp.playlists.choose(kind);
+    if (!id) return;
+    const result = await window.campamp.library.saveRelease(release, id);
+    reportSave(toast, result, release.title, library.playlists.find((p) => p.id === id)?.name ?? 'the list');
+  };
   return (
     <div className="now-viewing">
       <Art src={release.artUrl} title={release.title} size={64} />
@@ -141,10 +216,12 @@ function NowViewing({ report }: { report?: PageReport }) {
         <div className="nv-title">
           <strong>{release.title}</strong>
           <span>by {release.artist}</span>
+          {owned && <em className="pill owned">Owned</em>}
+          {!owned && onWishlist && <em className="pill wish">On your wishlist</em>}
         </div>
         <div className="nv-meta">
           {meta.join(' · ')}
-          {price && <span className="price">{price}</span>}
+          {!owned && price && <span className="price">{price}</span>}
         </div>
         <div className="nv-tags">
           {release.tags.slice(0, 8).map((t) => (
@@ -158,37 +235,36 @@ function NowViewing({ report }: { report?: PageReport }) {
         <button className="button primary" onClick={() => void player.playQueue(releaseItems(release))}>
           <Icon name="play" size={16} /> Play
         </button>
-        <button
-          className={`button ${saved ? 'saved' : ''}`}
-          onClick={async () => {
-            const added = await window.campamp.library.saveRelease(release);
-            toast(added ? `Saved "${release.title}" to Dig Pile` : 'Already in your Dig Pile');
-          }}
-        >
-          <Icon name={saved ? 'crate' : 'plus'} size={16} /> {saved ? 'Saved' : 'Dig Pile'}
-        </button>
-        <button
-          className="button"
-          title="Add to a playlist"
-          onClick={async () => {
-            const id = await window.campamp.playlists.choose();
-            if (!id) return;
-            await window.campamp.library.saveRelease(release, id);
-            toast(`Added "${release.title}"`);
-          }}
-        >
-          <Icon name="list" size={16} /> Playlist
-        </button>
-        <button className="button buy" onClick={() => void window.campamp.browser.showBuy()} title="Jump to Bandcamp's buy button">
-          <Icon name="cart" size={16} /> Buy
-        </button>
+        {owned ? (
+          <button className="button" title="Add to one of your playlists" onClick={() => void addToList('playlist')}>
+            <Icon name="list" size={16} /> Add to playlist
+          </button>
+        ) : (
+          <>
+            <button
+              className={`button ${saved ? 'saved' : ''}`}
+              onClick={async () => {
+                const result = await window.campamp.library.saveRelease(release);
+                reportSave(toast, result, release.title, 'Dig Pile');
+              }}
+            >
+              <Icon name={saved ? 'crate' : 'plus'} size={16} /> {saved ? 'Saved' : 'Dig Pile'}
+            </button>
+            <button className="button" title="Add to a wishlist" onClick={() => void addToList('wishlist')}>
+              <Icon name="cart" size={16} /> Wishlist
+            </button>
+            <button className="button buy" onClick={() => void window.campamp.browser.showBuy()} title="Jump to Bandcamp's buy button">
+              <Icon name="cart" size={16} /> Buy
+            </button>
+          </>
+        )}
       </div>
     </div>
   );
 }
 
 function SessionDrawer({ cards, onClear }: { cards: Card[]; onClear(): void }) {
-  const { matchContext, savedUrls, library, openInDig, toast } = useApp();
+  const { matchContext, savedUrls, library, openInDig, toast, isOwned } = useApp();
   const [query, setQuery] = useState('-is:seen');
   const [sort, setSort] = useState<SortKey>('added');
   const order = useMemo(() => new Map(cards.map((c, i) => [c.url, i])), [cards]);
@@ -212,6 +288,7 @@ function SessionDrawer({ cards, onClear }: { cards: Card[]; onClear(): void }) {
       <QueryBar query={query} onQuery={setQuery} sort={sort} onSort={setSort} sorts={['added', 'newest', 'oldest', 'artist']} items={cards} placeholder="Filter this session" />
       <div className="session-list">
         {shown.map((card) => {
+          const owned = isOwned(card.url);
           const saved = savedUrls.has(card.url);
           const seen = !!library.seen[card.url];
           return (
@@ -223,15 +300,17 @@ function SessionDrawer({ cards, onClear }: { cards: Card[]; onClear(): void }) {
                   <span>{[card.artist, year(card)].filter(Boolean).join(' · ')}</span>
                 </span>
               </button>
-              {saved ? (
+              {owned ? (
+                <span className="pill owned">Owned</span>
+              ) : saved ? (
                 <span className="pill saved">Saved</span>
               ) : (
                 <button
                   className="icon-button small"
                   title="Save to Dig Pile"
                   onClick={async () => {
-                    await window.campamp.library.saveRelease(card);
-                    toast(`Saved "${card.title}"`);
+                    const result = await window.campamp.library.saveRelease(card);
+                    reportSave(toast, result, card.title, 'Dig Pile');
                   }}
                 >
                   <Icon name="plus" size={16} />

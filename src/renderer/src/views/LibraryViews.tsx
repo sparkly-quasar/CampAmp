@@ -1,46 +1,118 @@
 import { useMemo, useState } from 'react';
-import type { Playlist, PlaylistEntry, Release } from '../../../shared/types';
+import type { FanTab, Playlist, PlaylistEntry, Release } from '../../../shared/types';
+import { playlistRows, priceTotals } from '../../../shared/export';
 import { DIG_PILE_ID } from '../../../shared/types';
 import { filterItems, sortItems, type SortKey } from '../../../shared/query';
 import { Icon } from '../components/Icon';
-import { Art, Empty, QueryBar, ReleaseTile, formatTime, useApp, year } from '../components/common';
+import { Art, Empty, QueryBar, ReleaseTile, formatPrice, formatTime, timeAgo, useApp, year } from '../components/common';
 import { entryItems, player, usePlayer } from '../player';
 
-// ---------- Library: every saved release ----------
+// ---------- Collection and Wishlist: synced from your fan page ----------
 
-export function LibraryView() {
-  const { library, matchContext } = useApp();
+function LinkAccount() {
+  const { toast } = useApp();
+  const [value, setValue] = useState('');
+  const submit = async () => {
+    const ok = await window.campamp.account.link(value);
+    if (!ok) {
+      toast('That doesn\'t look like a Bandcamp username or fan-page link.');
+      return;
+    }
+    void window.campamp.account.sync();
+  };
+  return (
+    <div className="link-account">
+      <Icon name="library" size={36} />
+      <h2>Bring in your Bandcamp collection</h2>
+      <p>
+        CampAmp opens your fan page in Dig and loads it the way you would by scrolling: every release you own,
+        and everything on your wishlist. Sign in to Bandcamp in Dig first if your collection has hidden items.
+      </p>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        <label className="search-field">
+          <span className="prefix">bandcamp.com/</span>
+          <input value={value} onChange={(e) => setValue(e.target.value)} placeholder="your username" spellCheck={false} autoFocus />
+        </label>
+        <button className="button primary" disabled={!value.trim()}>
+          Link and sync
+        </button>
+      </form>
+      <p className="subtle small">
+        Not sure of your username? Open Dig, sign in, and click your profile picture: CampAmp offers to link the page.
+      </p>
+    </div>
+  );
+}
+
+export function FanView({ tab }: { tab: FanTab }) {
+  const { library, matchContext, sync, toast, go } = useApp();
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<SortKey>('added');
   const [layout, setLayout] = useState<'grid' | 'list'>('grid');
-
-  const addedAt = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const p of library.playlists) for (const e of p.entries) map.set(e.releaseUrl, Math.max(map.get(e.releaseUrl) ?? 0, e.addedAt));
-    return map;
-  }, [library]);
-  const releases = useMemo(() => Object.values(library.releases).filter((r) => addedAt.has(r.url)), [library, addedAt]);
-  const shown = useMemo(
-    () => sortItems(filterItems(releases, query, matchContext), sort, (r) => addedAt.get(r.url) ?? 0),
-    [releases, query, sort, matchContext, addedAt]
+  const items = library[tab];
+  const releases = useMemo(
+    () => Object.keys(items).map((url) => library.releases[url]).filter((r): r is Release => !!r),
+    [items, library.releases]
   );
+  const dateOf = (r: Release) => Date.parse(items[r.url]?.date ?? '') || items[r.url]?.addedAt || 0;
+  const shown = useMemo(
+    () => sortItems(filterItems(releases, query, matchContext), sort, dateOf),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [releases, query, sort, matchContext, items]
+  );
+  const account = library.account;
+  if (!account) {
+    return (
+      <div className="page">
+        <LinkAccount />
+      </div>
+    );
+  }
+  const info = library.sync[tab];
+  const running = sync.running && sync.tab === tab;
+  const isCollection = tab === 'collection';
+  const incomplete = info?.expected !== undefined && info.count < info.expected;
+
+  const makeList = async () => {
+    const kind = isCollection ? 'playlist' : 'wishlist';
+    const base = isCollection ? 'From my collection' : 'From my wishlist';
+    const id = await window.campamp.playlists.create(query.trim() ? `${base}: ${query.trim()}`.slice(0, 80) : base, kind);
+    const result = await window.campamp.playlists.addMany(id, shown.map((r) => r.url));
+    toast(`Added ${result.added} releases${result.refused ? ` (${result.refused} skipped)` : ''}`);
+    go({ name: 'playlist', id });
+  };
 
   return (
     <div className="page">
       <header className="page-header">
         <div>
-          <p className="eyebrow">Library</p>
-          <h1>Everything you've saved</h1>
+          <p className="eyebrow">{isCollection ? 'Collection' : 'Wishlist'}</p>
+          <h1>{isCollection ? 'Music you own' : 'Your Bandcamp wishlist'}</h1>
           <p className="subtle">
-            {shown.length === releases.length ? `${releases.length} releases` : `${shown.length} of ${releases.length} releases`}
+            {account.username} · {shown.length === releases.length ? `${releases.length} releases` : `${shown.length} of ${releases.length} releases`}
+            {' · '}
+            {running ? `syncing, ${sync.loaded}${sync.expected ? ` of ${sync.expected}` : ''} loaded` : `synced ${timeAgo(info?.at)}`}
+            {incomplete && !running && ` · Bandcamp lists ${info!.expected}, sync again to load the rest`}
           </p>
         </div>
         <div className="header-actions">
-          <button className="button" onClick={() => void window.campamp.library.import()}>
-            <Icon name="upload" size={16} /> Import
-          </button>
-          <button className="button" onClick={() => void window.campamp.library.exportAll()}>
-            <Icon name="download" size={16} /> Back up
+          {running ? (
+            <button className="button" onClick={() => void window.campamp.account.stopSync()}>
+              Stop sync
+            </button>
+          ) : (
+            <button className="button" disabled={sync.running} onClick={() => void window.campamp.account.sync(tab)}>
+              <Icon name="reload" size={16} /> Sync
+            </button>
+          )}
+          <button className="button primary" disabled={!shown.length} onClick={() => void makeList()}>
+            <Icon name={isCollection ? 'list' : 'cart'} size={16} />
+            {isCollection ? 'Make playlist' : 'Make wishlist'} from {shown.length === releases.length ? 'all' : `these ${shown.length}`}
           </button>
         </div>
       </header>
@@ -49,7 +121,7 @@ export function LibraryView() {
         onQuery={setQuery}
         sort={sort}
         onSort={setSort}
-        sorts={['added', 'newest', 'oldest', 'artist', 'title', 'price']}
+        sorts={['added', 'newest', 'oldest', 'artist', 'title', ...(isCollection ? [] : (['price'] as SortKey[]))]}
         items={releases}
       >
         <div className="segmented">
@@ -62,8 +134,8 @@ export function LibraryView() {
         </div>
       </QueryBar>
       {!releases.length ? (
-        <Empty icon="crate" title="Nothing saved yet">
-          Open Dig, search Bandcamp, and press + Dig Pile on anything that catches your ear.
+        <Empty icon={isCollection ? 'library' : 'cart'} title={running ? 'Loading…' : isCollection ? 'No releases yet' : 'Your wishlist is empty'}>
+          {running ? 'Releases appear as your fan page loads in Dig.' : 'Press Sync to load them from your Bandcamp fan page.'}
         </Empty>
       ) : layout === 'grid' ? (
         <div className="grid">
@@ -74,12 +146,23 @@ export function LibraryView() {
       ) : (
         <ReleaseTable releases={shown} />
       )}
+      <footer className="page-footer">
+        <button className="link" onClick={() => void window.campamp.library.import()}>
+          Import a playlist or backup
+        </button>
+        <button className="link" onClick={() => void window.campamp.library.exportAll()}>
+          Back up library
+        </button>
+        <button className="link" onClick={() => void window.campamp.account.unlink()}>
+          Unlink {account.username}
+        </button>
+      </footer>
     </div>
   );
 }
 
 function ReleaseTable({ releases }: { releases: Release[] }) {
-  const { openInDig } = useApp();
+  const { openInDig, isOwned } = useApp();
   return (
     <div className="table">
       <div className="table-head release-cols">
@@ -88,6 +171,7 @@ function ReleaseTable({ releases }: { releases: Release[] }) {
         <span>Label</span>
         <span>Year</span>
         <span>Tags</span>
+        <span />
         <span />
       </div>
       {releases.map((r) => (
@@ -108,6 +192,13 @@ function ReleaseTable({ releases }: { releases: Release[] }) {
           <span className="cell-dim">{r.label ?? ''}</span>
           <span className="cell-mono">{year(r) ?? ''}</span>
           <span className="cell-tags">{r.tags.slice(0, 4).join(', ')}</span>
+          {isOwned(r.url) ? (
+            <span className="pill owned">Owned</span>
+          ) : (
+            <button className="buy-chip" onClick={() => void window.campamp.browser.buy(r.url)} title="Buy on Bandcamp">
+              {formatPrice(r) ?? 'Buy'}
+            </button>
+          )}
           <button className="icon-button small" onClick={() => void window.campamp.menu.releaseActions(r)} title="More">
             <Icon name="more" size={14} />
           </button>
@@ -138,7 +229,7 @@ function entryDuration(entry: PlaylistEntry, releases: Record<string, Release>):
 }
 
 export function PlaylistView({ id }: { id: string }) {
-  const { library, matchContext, openInDig, toast } = useApp();
+  const { library, matchContext, openInDig, toast, isOwned } = useApp();
   const playing = usePlayer();
   const playlist = library.playlists.find((p) => p.id === id);
   const [query, setQuery] = useState('');
@@ -184,14 +275,19 @@ export function PlaylistView({ id }: { id: string }) {
     void player.playQueue(items(list), start);
   };
   const isDigPile = playlist.id === DIG_PILE_ID;
+  const isWishlist = playlist.kind === 'wishlist';
   const currentUrl = playing.queue[playing.index]?.releaseUrl;
+  const ownedCount = isWishlist ? playlist.entries.filter((e) => isOwned(e.releaseUrl)).length : 0;
+  const toBuy = isWishlist ? playlistRows({ ...playlist, entries: playlist.entries.filter((e) => !isOwned(e.releaseUrl)) }, library.releases, false) : [];
+  const { totals, unknown } = priceTotals(toBuy);
+  const totalText = totals.map((t) => formatPrice({ price: t.amount, currency: t.currency || undefined })).join(' + ');
 
   return (
     <div className="page">
       <header className="playlist-header">
         <Mosaic playlist={playlist} releases={library.releases} />
         <div className="playlist-info">
-          <p className="eyebrow">{isDigPile ? 'Your crate' : 'Playlist'}</p>
+          <p className="eyebrow">{isDigPile ? 'Your crate · wishlist' : isWishlist ? 'Wishlist' : 'Playlist'}</p>
           {renaming ? (
             <input
               className="rename"
@@ -213,6 +309,15 @@ export function PlaylistView({ id }: { id: string }) {
           )}
           <p className="subtle">
             {playlist.entries.length} items{total ? ` · ${formatTime(total)}` : ''}
+            {isWishlist && toBuy.length > 0 && (
+              <>
+                {' · '}
+                <span className="price">
+                  {totalText ? `about ${totalText} to buy ${toBuy.length - unknown === toBuy.length ? 'everything' : `${toBuy.length - unknown} priced items`}` : 'prices show once pages are opened'}
+                </span>
+                {unknown > 0 && totalText ? `, ${unknown} without a known price` : ''}
+              </>
+            )}
           </p>
           <div className="header-actions">
             <button className="button primary" disabled={!shown.length} onClick={() => void player.playQueue(items(shown.map((r) => r.entry)))}>
@@ -240,6 +345,18 @@ export function PlaylistView({ id }: { id: string }) {
             <button className="button" onClick={() => setRenaming(true)}>
               Rename
             </button>
+            {ownedCount > 0 && (
+              <button
+                className="button saved"
+                title="You bought these: take them off this wishlist"
+                onClick={async () => {
+                  const n = await window.campamp.playlists.removeOwned(playlist.id);
+                  toast(`Removed ${n} you now own`);
+                }}
+              >
+                Clear {ownedCount} owned
+              </button>
+            )}
             {!isDigPile && (
               <button
                 className="button danger"
@@ -253,18 +370,21 @@ export function PlaylistView({ id }: { id: string }) {
       </header>
       <QueryBar query={query} onQuery={setQuery} items={rows.map((r) => r.filterable)} placeholder="Filter this playlist" />
       {!playlist.entries.length ? (
-        <Empty icon="crate" title={isDigPile ? 'Your Dig Pile is empty' : 'This playlist is empty'}>
-          Save releases from Dig, or right-click anything in your library to add it here.
+        <Empty icon={isWishlist ? 'cart' : 'list'} title={isDigPile ? 'Your Dig Pile is empty' : isWishlist ? 'This wishlist is empty' : 'This playlist is empty'}>
+          {isWishlist
+            ? 'Save releases from Dig with + Dig Pile, or right-click anything you don\'t own yet.'
+            : 'Add music from your Collection: right-click a release, or filter it and press Make playlist.'}
         </Empty>
       ) : (
         <div className="table">
-          <div className="table-head entry-cols">
+          <div className={`table-head entry-cols ${isWishlist ? 'wish' : ''}`}>
             <span>#</span>
             <span />
             <span>Title</span>
             <span>Release</span>
             <span>Tags</span>
             <span>Time</span>
+            {isWishlist && <span>Buy</span>}
             <span />
           </div>
           {shown.map(({ entry, release }, i) => {
@@ -273,7 +393,7 @@ export function PlaylistView({ id }: { id: string }) {
             return (
               <div
                 key={entry.id}
-                className={`table-row entry-cols ${active ? 'active' : ''} ${dragId === entry.id ? 'dragging' : ''} ${dropIndex === i ? 'drop-before' : ''}`}
+                className={`table-row entry-cols ${isWishlist ? 'wish' : ''} ${active ? 'active' : ''} ${dragId === entry.id ? 'dragging' : ''} ${dropIndex === i ? 'drop-before' : ''}`}
                 draggable={canDrag}
                 onDragStart={() => setDragId(entry.id)}
                 onDragEnd={() => {
@@ -319,6 +439,18 @@ export function PlaylistView({ id }: { id: string }) {
                 <span className="cell-dim">{entry.track ? release?.title : [release?.label, year(release ?? {})].filter(Boolean).join(' · ')}</span>
                 <span className="cell-tags">{release?.tags.slice(0, 3).join(', ')}</span>
                 <span className="cell-mono">{formatTime(entryDuration(entry, library.releases))}</span>
+                {isWishlist &&
+                  (isOwned(entry.releaseUrl) ? (
+                    <span className="pill owned">Owned</span>
+                  ) : (
+                    <button
+                      className="buy-chip"
+                      title="Open on Bandcamp at the buy button"
+                      onClick={() => void window.campamp.browser.buy(entry.track?.url ?? entry.releaseUrl)}
+                    >
+                      {(!entry.track?.url && release && formatPrice(release)) || 'Buy'}
+                    </button>
+                  ))}
                 <button
                   className="icon-button small"
                   title="Remove from playlist"

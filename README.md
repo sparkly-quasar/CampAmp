@@ -1,7 +1,8 @@
 # CampAmp
 
 A desktop companion for digging through Bandcamp: search and browse the real
-bandcamp.com inside the app, save what you find to crates and playlists, filter
+bandcamp.com inside the app, see your Bandcamp collection and wishlist, build playlists from music you own
+and wishlists with buy links for music you don't, filter
 everything you've seen with a proper search language, listen in a good-looking
 player, and buy through Bandcamp's own checkout without leaving the window.
 
@@ -25,16 +26,35 @@ Bandcamp panel, read the way a browser extension would.
 - **Dig session**: every release from every page you visit this session is
   collected in a side list, so you can page through ten pages of search results
   and then filter the lot together (hides seen ones by default).
-- **Library, Dig Pile and playlists**: everything you save, as a grid or a list,
-  with a tag cloud and the search language below. Playlists hold whole releases
-  or single tracks, reorder by drag and drop, and rename by double-click.
+- **Collection and Wishlist**: link your Bandcamp fan account (open your own
+  fan page in Dig and click *It's mine, link it*, or type your username) and
+  press **Sync**. CampAmp opens your collection and wishlist pages in the visible
+  panel and loads them the way scrolling would, then lists everything you own
+  and everything you've wishlisted, with the tag cloud and search language.
+  Nothing is fetched in the background; sync only runs when you ask. Releases
+  that disappear from Bandcamp are only dropped after a sync that loaded the
+  whole page.
+- **Playlists are for music you own.** CampAmp refuses to add something that
+  isn't in your collection to a playlist (a single track counts as owned when you
+  own its album). Filter your collection and click *Make playlist from these*.
+- **Wishlists are for music you don't own yet.** The Dig Pile is the default
+  one, and you can make as many as you like (or one straight from your synced
+  Bandcamp wishlist). Every row has a **Buy** button that opens Bandcamp's
+  checkout in the panel, the header totals prices per currency, and once you've
+  bought something, *Clear owned* takes it off. Export a wishlist as an **HTML
+  shopping list** with a buy link per release.
+- **Playlists and wishlists** hold whole releases or single tracks, reorder by
+  drag and drop, and rename by double-click.
 - **Player**: Bandcamp's 128 kbps preview streams, with queue, shuffle, repeat,
   seek, volume and OS media keys. Playing something you saved earlier reads its
   page again in the background (one page, on your click) because Bandcamp's
   stream links expire.
-- **Export**: CSV (spreadsheets), M3U8 (Bandcamp links with `#EXTINF` lines), a
-  plain text list, and CampAmp JSON that imports back in. **Back up** writes the
-  whole library; **Import** reads a playlist or a backup.
+- **Export**: CSV (spreadsheets, with prices), M3U8 (Bandcamp links with
+  `#EXTINF` lines), a plain text list (wishlists add a `Buy:` link per line), an
+  HTML shopping list, and CampAmp JSON that imports back in. **Back up** writes
+  the whole library, collection and wishlist included; **Import** reads a
+  playlist or a backup. Imported playlists become wishlists unless you own
+  everything in them.
 - **History** of every release you've opened.
 
 ### Search language
@@ -52,13 +72,15 @@ Used by the library, playlists, history and the dig session.
 | `year:2021` `year:2018-2021` `year:>2020` | release year |
 | `price:<5` `is:nyp` `is:free` | price |
 | `type:album` `type:track` | release type |
+| `is:owned` `-is:owned` | in your Bandcamp collection, or not |
+| `is:wishlist` | on your Bandcamp wishlist |
 | `-is:seen` `is:saved` | your history |
 
 Click a tag in the tag cloud to require it; Alt-click (or Shift-click) to exclude it.
 
 ### Shortcuts
 
-Space play/pause · Ctrl/Cmd+1-4 Dig, Library, History, Queue · Ctrl/Cmd+L search
+Space play/pause · Ctrl/Cmd+1-5 Dig, Collection, Wishlist, History, Queue · Ctrl/Cmd+L search
 Bandcamp · Ctrl/Cmd+Alt+Left/Right previous/next · media keys.
 
 ## Development
@@ -68,7 +90,7 @@ Needs Node 20 or later.
 ```sh
 npm install
 npm run dev          # app with hot reload, against bandcamp.com
-npm test             # unit tests (search language, sanitizing, export/import)
+npm test             # unit tests (search language, sanitizing, export/import, library rules)
 npm run typecheck
 ```
 
@@ -76,7 +98,9 @@ npm run typecheck
 
 `scripts/fixture-server.mjs` serves made-up releases on local pages shaped like
 Bandcamp's (search results, Discover-style grids, release pages with
-`data-tralbum`), with generated artwork and test tones. Unpackaged builds point
+`data-tralbum`), plus a made-up fan page (`/fan-user`, with a collection and a
+wishlist that load in batches as you scroll), with generated artwork and test
+tones. Unpackaged builds point
 the panel at it when `CAMPAMP_FIXTURES` is set:
 
 ```sh
@@ -114,7 +138,8 @@ src/main/           Electron main process
   store.ts            library.json in the user-data folder (atomic writes)
 src/preload/
   index.ts            the typed bridge for CampAmp's own UI (window.campamp)
-  bandcamp.ts         runs in Bandcamp pages: reads release data, adds the chips
+  bandcamp.ts         runs in Bandcamp pages: reads release and fan-page data,
+                      adds the chips, loads fan pages during a sync
 src/renderer/       React UI (sidebar, Dig, library, playlists, player)
 src/shared/         types, search language, sanitizing, export formats
 scripts/            fixture server, smoke test, icon generator
@@ -132,8 +157,13 @@ API. Payment details are only ever typed into Bandcamp's or PayPal's own pages.
 - **Untested against the live site so far.** The page reading targets
   Bandcamp's long-standing release-page data (`data-tralbum`, JSON-LD), its
   search result markup, and, for Discover and everything else, any link to an
-  `/album/` or `/track/` page. If Bandcamp changes its markup, chips or details
+  `/album/` or `/track/` page. Fan pages are read from their embedded page data
+  with the item grid as a fallback. If Bandcamp changes its markup, chips or details
   may go missing until `src/preload/bandcamp.ts` is updated.
+- **Sync while signed in.** Bandcamp only shows hidden and private items on
+  your own fan page when you're signed in, so sign in in the panel before
+  syncing. Very large collections take a while, since they load at scrolling
+  speed.
 - **Bot protection.** Bandcamp shows a JavaScript challenge to some traffic. In
   the panel that is just a page you pass like in any browser; the background page
   reader can't show it, so playing a saved release may then fail until you open
@@ -147,6 +177,5 @@ API. Payment details are only ever typed into Bandcamp's or PayPal's own pages.
 ## Roadmap
 
 - BPM and key analysis (on previews or on purchased downloads)
-- Import your Bandcamp collection and wishlist from your fan page
 - Rekordbox / Serato / Traktor export for purchased files
 - Notes and ratings on releases; smart playlists from saved queries

@@ -4,18 +4,23 @@ import type {
   BrowserState,
   Card,
   ExportFormat,
+  FanTab,
   Library,
   PageReport,
   PlaylistEntry,
+  PlaylistKind,
   Rect,
-  Release
+  Release,
+  SaveResult,
+  SyncState
 } from './types.ts';
 
 export interface CampAmpApi {
   library: {
     get(): Promise<Library>;
     onChange(listener: (library: Library) => void): () => void;
-    saveRelease(release: Release | Card, playlistId?: string, tracks?: PlaylistEntry['track'][]): Promise<number>;
+    /** No playlist given: the Dig Pile (for music you don't own). */
+    saveRelease(release: Release | Card, playlistId?: string, tracks?: PlaylistEntry['track'][]): Promise<SaveResult>;
     removeRelease(url: string): Promise<void>;
     clearSeen(): Promise<void>;
     forgetSeen(url: string): Promise<void>;
@@ -23,15 +28,29 @@ export interface CampAmpApi {
     exportAll(): Promise<string | undefined>;
     import(): Promise<{ playlists: number; releases: number } | undefined>;
   };
+  account: {
+    /** Link a Bandcamp username (or fan-page link). False if it isn't valid. */
+    link(username: string): Promise<boolean>;
+    unlink(): Promise<void>;
+    /** Load every item of your collection and wishlist (or one tab) from your fan page. */
+    sync(tab?: FanTab): Promise<void>;
+    stopSync(): Promise<void>;
+    syncState(): Promise<SyncState>;
+    onSync(listener: (state: SyncState) => void): () => void;
+  };
   playlists: {
-    create(name: string): Promise<string>;
+    create(name: string, kind: PlaylistKind): Promise<string>;
+    /** Add saved, collection or wishlist releases by URL; ones of the wrong kind are refused. */
+    addMany(id: string, urls: string[]): Promise<{ added: number; refused: number }>;
+    /** Remove what you now own from a wishlist; resolves to how many. */
+    removeOwned(id: string): Promise<number>;
     rename(id: string, name: string): Promise<void>;
     remove(id: string): Promise<void>;
     removeEntries(id: string, entryIds: string[]): Promise<void>;
     moveEntry(id: string, entryId: string, toIndex: number): Promise<void>;
     export(id: string, format?: ExportFormat): Promise<string | undefined>;
-    /** Native menu listing playlists; resolves to the chosen id (or a new one). */
-    choose(): Promise<string | undefined>;
+    /** Native menu listing playlists or wishlists; resolves to the chosen id (or a new one). */
+    choose(kind: PlaylistKind): Promise<string | undefined>;
   };
   browser: {
     navigate(input: string): Promise<void>;
@@ -40,6 +59,8 @@ export interface CampAmpApi {
     reload(): Promise<void>;
     stop(): Promise<void>;
     showBuy(): Promise<void>;
+    /** Open a release in Dig and point at Bandcamp's buy button. */
+    buy(url: string): Promise<void>;
     setBounds(rect: Rect | null): void;
     openExternal(url: string): Promise<void>;
     onState(listener: (state: BrowserState) => void): () => void;
@@ -55,6 +76,8 @@ export interface CampAmpApi {
     releaseActions(release: Release | Card): Promise<void>;
   };
   onNavigate(listener: (view: string) => void): () => void;
+  /** Short messages from the main process for the toast area. */
+  onNotice(listener: (message: string) => void): () => void;
   platform: string;
 }
 

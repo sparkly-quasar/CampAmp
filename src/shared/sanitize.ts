@@ -1,7 +1,7 @@
 // Everything the Bandcamp panel reports comes from a web page, so the main
 // process treats it as untrusted: these helpers keep only well-formed fields.
 
-import type { Card, PageReport, Release, ReleaseKind, TrackInfo } from './types.ts';
+import type { Card, FanCard, FanPage, FanTab, PageReport, Release, ReleaseKind, TrackInfo } from './types.ts';
 
 export interface SanitizeOptions {
   /** Extra origins accepted for page, art and stream URLs (local test fixtures only). */
@@ -138,6 +138,8 @@ export function sanitizeRelease(input: unknown, options?: SanitizeOptions): Rele
   const currency = cleanText(r.currency, 3)?.toUpperCase();
   if (currency && /^[A-Z]{3}$/.test(currency)) release.currency = currency;
   if (r.nameYourPrice === true) release.nameYourPrice = true;
+  const albumUrl = canonicalReleaseUrl(r.albumUrl, undefined, options);
+  if (albumUrl && albumUrl !== url) release.albumUrl = albumUrl;
   if (Array.isArray(r.tracks)) {
     const tracks = r.tracks
       .slice(0, MAX_TRACKS)
@@ -181,12 +183,81 @@ export function sanitizeReport(input: unknown, options?: SanitizeOptions): PageR
       }
     }
   }
-  return {
+  const report: PageReport = {
     url: p.url,
     title: cleanText(p.title) ?? '',
     release: sanitizeRelease(p.release, options),
     cards
   };
+  const fan = sanitizeFanPage(p.fan, p.url, options);
+  if (fan) report.fan = fan;
+  return report;
+}
+
+/** Bandcamp paths that are not fan pages. */
+const NOT_FAN_PATHS = new Set([
+  'about', 'artists', 'discover', 'fans', 'feed', 'gift_cards', 'guide', 'help', 'login', 'logout', 'music',
+  'notifications', 'robots.txt', 'search', 'settings', 'signup', 'tag', 'tags', 'terms_of_use', 'yum', 'api', 'download'
+]);
+
+const USERNAME = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+
+/**
+ * The fan and tab a fan-page URL points at: https://bandcamp.com/<username>
+ * (collection) or https://bandcamp.com/<username>/wishlist.
+ */
+export function fanPageFromUrl(raw: unknown, options?: SanitizeOptions): { username: string; tab: FanTab } | undefined {
+  const url = parseUrl(raw);
+  if (!url) return undefined;
+  const isBandcamp = url.protocol === 'https:' && url.hostname === 'bandcamp.com';
+  if (!isBandcamp && !devOriginAllowed(url, options)) return undefined;
+  const parts = url.pathname.split('/').filter(Boolean);
+  if (parts.length < 1 || parts.length > 2) return undefined;
+  const [username, tab] = parts;
+  if (!USERNAME.test(username) || NOT_FAN_PATHS.has(username.toLowerCase())) return undefined;
+  if (tab && tab !== 'wishlist') return undefined;
+  return { username: username.toLowerCase(), tab: tab === 'wishlist' ? 'wishlist' : 'collection' };
+}
+
+export function fanPageUrl(username: string, tab: FanTab, origin = 'https://bandcamp.com'): string {
+  return `${origin}/${encodeURIComponent(username)}${tab === 'wishlist' ? '/wishlist' : ''}`;
+}
+
+export function cleanUsername(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const text = raw.trim().replace(/^@/, '');
+  // Accept a pasted fan-page link too.
+  const fromUrl = fanPageFromUrl(text.startsWith('http') ? text : undefined);
+  const name = fromUrl?.username ?? text.toLowerCase();
+  return USERNAME.test(name) && !NOT_FAN_PATHS.has(name) ? name : undefined;
+}
+
+/** Only accepted when the report's page URL really is that fan page. */
+export function sanitizeFanPage(input: unknown, pageUrl: string, options?: SanitizeOptions): FanPage | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const f = input as Record<string, unknown>;
+  const fromUrl = fanPageFromUrl(pageUrl, options);
+  if (!fromUrl) return undefined;
+  const tab: FanTab = f.tab === 'wishlist' ? 'wishlist' : 'collection';
+  if (tab !== fromUrl.tab) return undefined;
+  const items: FanCard[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(f.items)) {
+    for (const raw of f.items.slice(0, 20000)) {
+      const card = sanitizeCard(raw, options);
+      if (!card || seen.has(card.url)) continue;
+      seen.add(card.url);
+      const item: FanCard = card;
+      const date = cleanDate((raw as Record<string, unknown>).date);
+      if (date) item.date = date;
+      items.push(item);
+    }
+  }
+  const page: FanPage = { username: fromUrl.username, tab, items };
+  if (f.ownPage === true) page.ownPage = true;
+  const expected = cleanNumber(f.expected, 0, 1000000);
+  if (expected !== undefined) page.expected = Math.round(expected);
+  return page;
 }
 
 /** Turn a card into a minimal release record, for saving straight from a listing page. */

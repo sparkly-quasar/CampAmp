@@ -9,7 +9,7 @@
 //   year:2021  year:2018-2021  year:>2020  year:<=1999
 //   type:album  type:track
 //   price:<5  price:0  is:nyp  is:free
-//   is:seen  is:saved  -is:seen
+//   is:seen  is:saved  is:owned  is:wishlist  -is:owned
 
 export interface Filterable {
   url: string;
@@ -27,7 +27,12 @@ export interface Filterable {
 export interface MatchContext {
   isSeen(url: string): boolean;
   isSaved(url: string): boolean;
+  isOwned?(url: string): boolean;
+  isWishlisted?(url: string): boolean;
 }
+
+type Flag = 'seen' | 'saved' | 'nyp' | 'free' | 'owned' | 'wishlist';
+const FLAGS = new Set<Flag>(['seen', 'saved', 'nyp', 'free', 'owned', 'wishlist']);
 
 type TextField = 'any' | 'tag' | 'artist' | 'label' | 'title' | 'loc' | 'type';
 type NumField = 'year' | 'price';
@@ -35,7 +40,7 @@ type NumField = 'year' | 'price';
 export type Clause =
   | { kind: 'text'; field: TextField; values: string[]; negate: boolean }
   | { kind: 'num'; field: NumField; min: number; max: number; strictMin: boolean; strictMax: boolean; negate: boolean }
-  | { kind: 'is'; flag: 'seen' | 'saved' | 'nyp' | 'free'; negate: boolean };
+  | { kind: 'is'; flag: Flag; negate: boolean };
 
 const TEXT_FIELDS: Record<string, TextField> = {
   tag: 'tag',
@@ -115,10 +120,8 @@ export function parseQuery(query: string): Clause[] {
     if (!value) continue;
 
     if (field === 'is' || field === 'has') {
-      const flag = value.toLowerCase();
-      if (flag === 'seen' || flag === 'saved' || flag === 'nyp' || flag === 'free') {
-        clauses.push({ kind: 'is', flag, negate });
-      }
+      const flag = value.toLowerCase() as Flag;
+      if (FLAGS.has(flag)) clauses.push({ kind: 'is', flag, negate });
       continue;
     }
     if (field === 'year' || field === 'price') {
@@ -200,6 +203,10 @@ function clauseMatches(item: Filterable, clause: Clause, ctx?: MatchContext): bo
           return !!item.nameYourPrice;
         case 'free':
           return item.price === 0 && !item.nameYourPrice;
+        case 'owned':
+          return !!ctx?.isOwned?.(item.url);
+        case 'wishlist':
+          return !!ctx?.isWishlisted?.(item.url);
       }
   }
 }

@@ -7,6 +7,8 @@ import { LibraryStore } from './store.ts';
 import { exportPlaylist, parseImport, toLibraryJson } from '../shared/export.ts';
 import {
   canonicalReleaseUrl,
+  cleanUsername,
+  fanPageUrl,
   isWebUrl,
   releaseFromCard,
   sanitizeCard,
@@ -14,14 +16,28 @@ import {
   sanitizeReport,
   type SanitizeOptions
 } from '../shared/sanitize.ts';
-import { DIG_PILE_ID, type Card, type ExportFormat, type PageReport, type PlaylistEntry, type Rect, type Release } from '../shared/types.ts';
+import {
+  DIG_PILE_ID,
+  type ExportFormat,
+  type CardStatus,
+  type FanCard,
+  type FanTab,
+  type PageReport,
+  type PlaylistEntry,
+  type PlaylistKind,
+  type Rect,
+  type Release,
+  type SaveResult,
+  type SyncState
+} from '../shared/types.ts';
 
 // Local test pages (scripts/fixture-server.mjs) stand in for Bandcamp only in
 // unpackaged development builds.
 const fixtureOrigin = !app.isPackaged ? process.env.CAMPAMP_FIXTURES : undefined;
 const sanitizeOptions: SanitizeOptions = { devOrigins: fixtureOrigin ? [fixtureOrigin] : [] };
 const START_URL = fixtureOrigin ? `${fixtureOrigin}/` : 'https://bandcamp.com/discover';
-const searchUrl = (q: string) => `${fixtureOrigin ?? 'https://bandcamp.com'}/search?q=${encodeURIComponent(q)}`;
+const BANDCAMP_ORIGIN = fixtureOrigin ?? 'https://bandcamp.com';
+const searchUrl = (q: string) => `${BANDCAMP_ORIGIN}/search?q=${encodeURIComponent(q)}`;
 
 if (process.env.CAMPAMP_USER_DATA && !app.isPackaged) app.setPath('userData', process.env.CAMPAMP_USER_DATA);
 
@@ -33,6 +49,8 @@ let reader: BackgroundReader | undefined;
 let store: LibraryStore;
 let lastReport: PageReport | undefined;
 let lastSeenUrl: string | undefined;
+/** A release to show Bandcamp's buy button for once its page has loaded. */
+let pendingBuy: string | undefined;
 /** Release details with stream links from pages read this session. */
 const pageCache = new Map<string, { release: Release; at: number }>();
 
@@ -84,8 +102,20 @@ function cleanTracks(raw: unknown): PlaylistEntry['track'][] | undefined {
   return tracks?.map((t) => ({ title: t.title, trackNum: t.trackNum, url: t.url, duration: t.duration }));
 }
 
-function saveRelease(release: Release, playlistId = DIG_PILE_ID, tracks?: PlaylistEntry['track'][]): number {
-  return store.addToPlaylist(playlistId, bestRelease(release.url, release) ?? release, tracks);
+/** Save to a playlist (owned music) or wishlist (the rest); the Dig Pile when none is named. */
+function saveRelease(release: Release, playlistId?: string, tracks?: PlaylistEntry['track'][]): SaveResult {
+  const target = playlistId ?? (store.kindFor(bestRelease(release.url, release) ?? release) === 'playlist' ? undefined : DIG_PILE_ID);
+  if (!target) return { added: 0, refused: 'owned' };
+  return store.addToPlaylist(target, bestRelease(release.url, release) ?? release, tracks);
+}
+
+function notice(message: string): void {
+  sendToUi('app:notice', message);
+}
+
+function explainRefusal(result: SaveResult, release: Release): void {
+  if (result.refused === 'not-owned') notice(`Playlists are for music you own. "${release.title}" can go on a wishlist instead.`);
+  else if (result.refused === 'owned') notice(`You already own "${release.title}". Add it to a playlist instead.`);
 }
 
 function rememberPage(release: Release): void {
@@ -96,25 +126,55 @@ function rememberPage(release: Release): void {
 
 // ---------- menus ----------
 
-async function choosePlaylist(): Promise<string | undefined> {
+function newListName(kind: PlaylistKind): string {
+  const count = store.get().playlists.filter((p) => p.kind === kind).length + 1;
+  return kind === 'wishlist' ? `Wishlist ${count}` : `Playlist ${count}`;
+}
+
+/** Native menu of playlists (or wishlists); resolves to the chosen id, or a new list's. */
+async function choosePlaylist(kind: PlaylistKind): Promise<string | undefined> {
   if (!mainWindow) return undefined;
   return new Promise((resolve) => {
     let chosen: string | undefined;
-    const items: Electron.MenuItemConstructorOptions[] = store.get().playlists.map((p) => ({
-      label: p.name,
-      click: () => (chosen = p.id)
-    }));
-    items.push(
-      { type: 'separator' },
-      { label: 'New Playlist', click: () => (chosen = store.createPlaylist(`Playlist ${store.get().playlists.length}`).id) }
-    );
+    const items: Electron.MenuItemConstructorOptions[] = store
+      .get()
+      .playlists.filter((p) => p.kind === kind)
+      .map((p) => ({ label: p.name, click: () => (chosen = p.id) }));
+    if (items.length) items.push({ type: 'separator' });
+    items.push({
+      label: kind === 'wishlist' ? 'New Wishlist' : 'New Playlist',
+      click: () => (chosen = store.createPlaylist(newListName(kind), kind).id)
+    });
     Menu.buildFromTemplate(items).popup({ window: mainWindow, callback: () => setTimeout(() => resolve(chosen), 0) });
   });
 }
 
+function addTo(release: Release, playlistId: string, tracks?: PlaylistEntry['track'][]): void {
+  const result = saveRelease(release, playlistId, tracks);
+  if (result.refused) explainRefusal(result, release);
+  else if (result.added) notice(`Added "${tracks?.[0]?.title ?? release.title}" to ${store.playlist(playlistId)?.name}`);
+  else notice(`Already in ${store.playlist(playlistId)?.name}`);
+}
+
+function openForBuying(url: string): void {
+  pendingBuy = url;
+  panel?.navigate(url);
+  sendToUi('app:navigate', 'dig');
+}
+
 async function releaseMenu(release: Release): Promise<void> {
   if (!mainWindow) return;
-  const saved = store.isSaved(release.url);
+  const kind = store.kindFor(bestRelease(release.url, release) ?? release);
+  const owned = kind === 'playlist';
+  const lists = store.get().playlists.filter((p) => p.kind === kind);
+  const listItems = (tracks?: PlaylistEntry['track'][]): Electron.MenuItemConstructorOptions[] => [
+    ...lists.map((p) => ({ label: p.name, click: () => addTo(release, p.id, tracks) })),
+    ...(lists.length ? [{ type: 'separator' as const }] : []),
+    {
+      label: owned ? 'New Playlist' : 'New Wishlist',
+      click: () => addTo(release, store.createPlaylist(newListName(kind), kind).id, tracks)
+    }
+  ];
   const items: Electron.MenuItemConstructorOptions[] = [
     {
       label: 'Open in Dig',
@@ -123,18 +183,95 @@ async function releaseMenu(release: Release): Promise<void> {
         sendToUi('app:navigate', 'dig');
       }
     },
-    {
-      label: 'Add to Playlist',
-      submenu: store.get().playlists.map((p) => ({ label: p.name, click: () => saveRelease(release, p.id) }))
-    },
+    { label: owned ? 'Add to Playlist' : 'Add to Wishlist', submenu: listItems() }
+  ];
+  const tracks = bestRelease(release.url, release)?.tracks;
+  if (owned && tracks && tracks.length > 1) {
+    items.push({
+      label: 'Add One Track to Playlist',
+      submenu: tracks.slice(0, 60).map((t) => ({
+        label: t.title,
+        submenu: listItems([{ title: t.title, trackNum: t.trackNum, url: t.url, duration: t.duration }])
+      }))
+    });
+  }
+  if (!owned) items.push({ label: 'Buy on Bandcamp', click: () => openForBuying(release.url) });
+  items.push(
     { type: 'separator' },
     { label: 'Open in Browser', click: () => void shell.openExternal(release.url) },
     { label: 'Copy Link', click: () => clipboard.writeText(release.url) }
-  ];
-  if (saved) {
-    items.push({ type: 'separator' }, { label: 'Remove from CampAmp', click: () => store.removeRelease(release.url) });
+  );
+  if (store.isSaved(release.url)) {
+    items.push({ type: 'separator' }, { label: 'Remove from All Lists', click: () => store.removeRelease(release.url) });
   }
   Menu.buildFromTemplate(items).popup({ window: mainWindow });
+}
+
+// ---------- syncing your Bandcamp collection and wishlist ----------
+
+let syncState: SyncState = { running: false, loaded: 0 };
+let syncAbort: (() => void) | undefined;
+let syncWaiter: ((progress: { loaded: number; expected?: number; done: boolean }) => void) | undefined;
+/** The newest full item list a fan-page report gave for each tab during a sync. */
+const syncItems: Partial<Record<FanTab, FanCard[]>> = {};
+
+function setSync(next: Partial<SyncState>): void {
+  syncState = { ...syncState, ...next };
+  sendToUi('sync:state', syncState);
+}
+
+/**
+ * Opens your fan page in the visible Bandcamp panel and lets its script press
+ * "view all" and scroll until every item has loaded, tab by tab.
+ */
+async function syncFanPage(tabs: FanTab[]): Promise<void> {
+  const username = store.get().account?.username;
+  if (!username || !panel || syncState.running) return;
+  sendToUi('app:navigate', 'dig');
+  let stopped = false;
+  syncAbort = () => {
+    stopped = true;
+    panel?.contents.send('campamp:sync-stop');
+    syncWaiter?.({ loaded: syncState.loaded, done: true });
+  };
+  const summary: string[] = [];
+  try {
+    for (const tab of tabs) {
+      if (stopped) break;
+      setSync({ running: true, tab, loaded: 0, expected: undefined, result: undefined });
+      delete syncItems[tab];
+      await panel.contents.loadURL(fanPageUrl(username, tab, BANDCAMP_ORIGIN)).catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 1200));
+      if (stopped) break;
+      const progress = await new Promise<{ loaded: number; expected?: number; done: boolean }>((resolve) => {
+        const timeout = setTimeout(() => resolve({ loaded: syncState.loaded, expected: syncState.expected, done: true }), 15 * 60 * 1000);
+        syncWaiter = (p) => {
+          if (p.done) {
+            clearTimeout(timeout);
+            resolve(p);
+          }
+        };
+        panel?.contents.send('campamp:sync-start');
+      });
+      syncWaiter = undefined;
+      const items = syncItems[tab] ?? [];
+      // Only a run that loaded Bandcamp's full count may drop items that are gone.
+      const complete = !stopped && progress.expected !== undefined && items.length >= progress.expected;
+      store.recordFanItems(tab, items, { complete, expected: progress.expected });
+      const label = tab === 'collection' ? 'in your collection' : 'on your wishlist';
+      summary.push(
+        progress.expected !== undefined && items.length < progress.expected
+          ? `${items.length} of ${progress.expected} ${label}`
+          : `${items.length} ${label}`
+      );
+    }
+  } finally {
+    syncAbort = undefined;
+    setSync({
+      running: false,
+      result: stopped ? `Sync stopped: ${summary.join(', ') || 'nothing loaded'}` : `Synced: ${summary.join(', ')}`
+    });
+  }
 }
 
 async function chooseExportFormat(): Promise<ExportFormat | undefined> {
@@ -149,6 +286,7 @@ async function chooseExportFormat(): Promise<ExportFormat | undefined> {
       option('CSV (spreadsheet)', 'csv'),
       option('M3U8 playlist (Bandcamp links)', 'm3u8'),
       option('Text list', 'txt'),
+      option('Shopping list web page (HTML, with buy links)', 'html'),
       option('CampAmp JSON (re-importable)', 'json')
     ]).popup({ window: mainWindow, callback: () => setTimeout(() => resolve(chosen), 0) });
   });
@@ -162,11 +300,33 @@ function safeFileName(name: string): string {
 
 function registerUiHandlers(): void {
   handle('library:get', () => store.get());
-  handle('library:save', (raw: unknown, playlistId?: unknown, tracks?: unknown) => {
+  handle('library:save', (raw: unknown, playlistId?: unknown, tracks?: unknown): SaveResult => {
     const release = toRelease(raw);
-    if (!release) return 0;
-    return saveRelease(release, typeof playlistId === 'string' ? playlistId : DIG_PILE_ID, cleanTracks(tracks));
+    if (!release) return { added: 0, refused: 'missing' };
+    return saveRelease(release, typeof playlistId === 'string' ? playlistId : undefined, cleanTracks(tracks));
   });
+  handle('account:link', (username: unknown) => {
+    const clean = cleanUsername(username);
+    if (!clean) return false;
+    store.linkAccount(clean);
+    return true;
+  });
+  handle('account:unlink', async () => {
+    const { response } = await dialog.showMessageBox(mainWindow!, {
+      type: 'question',
+      buttons: ['Unlink', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      message: 'Unlink your Bandcamp fan page?',
+      detail: 'CampAmp forgets your synced collection and wishlist. Your playlists stay, and nothing changes on Bandcamp.'
+    });
+    if (response === 0) store.unlinkAccount();
+  });
+  handle('account:sync', (tab?: unknown) =>
+    syncFanPage(tab === 'collection' || tab === 'wishlist' ? [tab] : ['collection', 'wishlist'])
+  );
+  handle('account:sync-stop', () => syncAbort?.());
+  handle('account:sync-state', () => syncState);
   handle('library:remove-release', (url: unknown) => {
     if (typeof url === 'string') store.removeRelease(url);
   });
@@ -209,7 +369,26 @@ function registerUiHandlers(): void {
     }
   });
 
-  handle('playlist:create', (name: unknown) => store.createPlaylist(typeof name === 'string' ? name : '').id);
+  handle('playlist:create', (name: unknown, kind: unknown) =>
+    store.createPlaylist(typeof name === 'string' ? name : '', kind === 'playlist' ? 'playlist' : 'wishlist').id
+  );
+  handle('playlist:add-many', (id: unknown, urls: unknown) => {
+    if (typeof id !== 'string' || !Array.isArray(urls)) return { added: 0, refused: 0 };
+    return store.batch(() => {
+      let added = 0;
+      let refused = 0;
+      for (const raw of urls.slice(0, 20000)) {
+        const url = canonicalReleaseUrl(raw, undefined, sanitizeOptions);
+        const release = url ? bestRelease(url) : undefined;
+        if (!release) continue;
+        const result = store.addToPlaylist(id, release);
+        added += result.added;
+        if (result.refused) refused++;
+      }
+      return { added, refused };
+    });
+  });
+  handle('playlist:remove-owned', (id: unknown) => (typeof id === 'string' ? store.removeOwned(id) : 0));
   handle('playlist:rename', (id: unknown, name: unknown) => {
     if (typeof id === 'string' && typeof name === 'string') store.renamePlaylist(id, name);
   });
@@ -222,7 +401,7 @@ function registerUiHandlers(): void {
       defaultId: 1,
       cancelId: 1,
       message: `Delete "${playlist.name}"?`,
-      detail: `${playlist.entries.length} items. Releases saved in other playlists stay there.`
+      detail: `${playlist.entries.length} items. Releases in other lists stay there.`
     });
     if (response === 0) store.deletePlaylist(playlist.id);
   });
@@ -239,7 +418,7 @@ function registerUiHandlers(): void {
   handle('playlist:export', async (id: unknown, format?: unknown) => {
     const playlist = typeof id === 'string' ? store.playlist(id) : undefined;
     if (!playlist) return undefined;
-    const fmt = (['csv', 'm3u8', 'json', 'txt'] as const).find((f) => f === format) ?? (await chooseExportFormat());
+    const fmt = (['csv', 'm3u8', 'json', 'txt', 'html'] as const).find((f) => f === format) ?? (await chooseExportFormat());
     if (!fmt) return undefined;
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow!, {
       title: `Export "${playlist.name}"`,
@@ -250,7 +429,7 @@ function registerUiHandlers(): void {
     await fs.writeFile(filePath, exportPlaylist(fmt, playlist, store.get().releases), 'utf8');
     return filePath;
   });
-  handle('playlist:choose', () => choosePlaylist());
+  handle('playlist:choose', (kind: unknown) => choosePlaylist(kind === 'playlist' ? 'playlist' : 'wishlist'));
 
   handle('browser:navigate', (input: unknown) => {
     if (typeof input === 'string') panel?.navigate(input.slice(0, 2048));
@@ -260,6 +439,10 @@ function registerUiHandlers(): void {
   handle('browser:reload', () => panel?.contents.reload());
   handle('browser:stop', () => panel?.contents.stop());
   handle('browser:show-buy', () => panel?.showBuy());
+  handle('browser:buy', (url: unknown) => {
+    const clean = canonicalReleaseUrl(url, undefined, sanitizeOptions);
+    if (clean) openForBuying(clean);
+  });
   handle('browser:get-page', () => lastReport);
   handle('browser:open-external', (url: unknown) => {
     if (isWebUrl(url)) void shell.openExternal(url);
@@ -288,6 +471,19 @@ function registerUiHandlers(): void {
   });
 }
 
+function handleFanPage(fan: NonNullable<PageReport['fan']>): void {
+  const account = store.get().account;
+  if (!account) {
+    // Bandcamp says this is the signed-in fan's own page: link it.
+    if (fan.ownPage) {
+      store.linkAccount(fan.username);
+      notice(`Linked your Bandcamp fan page (${fan.username}). Press Sync in Collection to load everything.`);
+    } else return;
+  } else if (account.username !== fan.username) return;
+  if (syncState.running && syncState.tab === fan.tab) syncItems[fan.tab] = fan.items;
+  else store.recordFanItems(fan.tab, fan.items, { expected: fan.expected });
+}
+
 // ---------- IPC: the Bandcamp panel's preload ----------
 
 function registerPanelHandlers(): void {
@@ -306,17 +502,33 @@ function registerPanelHandlers(): void {
       lastSeenUrl = report.release.url;
       store.markSeen(report.release.url);
     }
+    if (report.release && pendingBuy === report.release.url) {
+      pendingBuy = undefined;
+      setTimeout(() => panel?.showBuy(), 400);
+    }
+    if (report.fan) handleFanPage(report.fan);
     sendToUi('browser:page', report);
   });
 
+  ipcMain.on('campamp:sync-progress', (event, raw: unknown) => {
+    if (fromBandcamp(event) !== 'visible' || !syncState.running || !raw || typeof raw !== 'object') return;
+    const p = raw as Record<string, unknown>;
+    const loaded = typeof p.loaded === 'number' ? p.loaded : 0;
+    const expected = typeof p.expected === 'number' ? p.expected : undefined;
+    setSync({ loaded, expected });
+    syncWaiter?.({ loaded, expected, done: p.done === true });
+  });
+
   ipcMain.handle('campamp:card-status', (event, urls: unknown) => {
-    const statuses: Record<string, 'saved' | 'seen'> = {};
+    const statuses: Record<string, CardStatus> = {};
     if (!fromBandcamp(event) || !Array.isArray(urls)) return { statuses, dimSeen: false };
     const library = store.get();
     const saved = new Set(library.playlists.flatMap((p) => p.entries.map((e) => e.releaseUrl)));
-    for (const url of urls.slice(0, 1000)) {
+    for (const url of urls.slice(0, 5000)) {
       if (typeof url !== 'string') continue;
-      if (saved.has(url)) statuses[url] = 'saved';
+      if (store.isOwned(url)) statuses[url] = 'owned';
+      else if (saved.has(url)) statuses[url] = 'saved';
+      else if (library.wishlist[url]) statuses[url] = 'wishlist';
       else if (library.seen[url]) statuses[url] = 'seen';
     }
     return { statuses, dimSeen: library.settings.dimSeen };
@@ -325,15 +537,20 @@ function registerPanelHandlers(): void {
   ipcMain.on('campamp:save-card', (event, raw: unknown) => {
     if (fromBandcamp(event) !== 'visible') return;
     const card = sanitizeCard(raw, sanitizeOptions);
-    if (card) saveRelease(releaseFromCard(card));
+    if (!card) return;
+    const release = releaseFromCard(card);
+    const result = saveRelease(release);
+    if (result.refused) explainRefusal(result, release);
+    else if (result.added) notice(`Saved "${release.title}" to Dig Pile`);
   });
 
   ipcMain.on('campamp:card-menu', async (event, raw: unknown) => {
     if (fromBandcamp(event) !== 'visible') return;
     const card = sanitizeCard(raw, sanitizeOptions);
     if (!card) return;
-    const playlistId = await choosePlaylist();
-    if (playlistId) saveRelease(releaseFromCard(card), playlistId);
+    const release = releaseFromCard(card);
+    const playlistId = await choosePlaylist(store.kindFor(release));
+    if (playlistId) addTo(release, playlistId);
   });
 }
 
@@ -350,6 +567,8 @@ function buildAppMenu(): void {
         { label: 'Import Playlist or Library…', click: () => sendToUi('app:navigate', 'import') },
         { label: 'Back Up Library…', click: () => sendToUi('app:navigate', 'backup') },
         { type: 'separator' },
+        { label: 'Sync Bandcamp Collection and Wishlist', click: () => void syncFanPage(['collection', 'wishlist']) },
+        { type: 'separator' },
         process.platform === 'darwin' ? { role: 'close' } : { role: 'quit' }
       ]
     },
@@ -358,9 +577,10 @@ function buildAppMenu(): void {
       label: 'View',
       submenu: [
         { label: 'Dig', accelerator: 'CmdOrCtrl+1', click: go('dig') },
-        { label: 'Library', accelerator: 'CmdOrCtrl+2', click: go('library') },
-        { label: 'History', accelerator: 'CmdOrCtrl+3', click: go('history') },
-        { label: 'Queue', accelerator: 'CmdOrCtrl+4', click: go('queue') },
+        { label: 'Collection', accelerator: 'CmdOrCtrl+2', click: go('collection') },
+        { label: 'Wishlist', accelerator: 'CmdOrCtrl+3', click: go('wishlist') },
+        { label: 'History', accelerator: 'CmdOrCtrl+4', click: go('history') },
+        { label: 'Queue', accelerator: 'CmdOrCtrl+5', click: go('queue') },
         { type: 'separator' },
         { label: 'Search Bandcamp', accelerator: 'CmdOrCtrl+L', click: go('omnibox') },
         { type: 'separator' },
@@ -420,7 +640,11 @@ function createWindow(): void {
     onState: (state) => sendToUi('browser:state', state),
     onSaveLink: (url) => {
       const release = sanitizeRelease({ url, title: url.split('/').pop()?.replace(/-/g, ' ') }, sanitizeOptions);
-      if (release) saveRelease(bestRelease(url, { ...release, updatedAt: 0 })!);
+      if (!release) return;
+      const best = bestRelease(url, { ...release, updatedAt: 0 })!;
+      const result = saveRelease(best);
+      if (result.refused) explainRefusal(result, best);
+      else if (result.added) notice(`Saved "${best.title}" to Dig Pile`);
     }
   });
   reader = new BackgroundReader(preloadPath('bandcamp'));

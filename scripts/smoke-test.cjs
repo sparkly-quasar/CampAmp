@@ -111,26 +111,69 @@ async function until(fn, label, timeout = 15000) {
     console.log('Playing from Dig Pile:', await ui.locator('.player-text strong').textContent());
     snap('04-dig-pile');
 
-    // 8. Library filtering, history and queue views render.
-    // (Menu shortcuts are native and do not reach the page through Playwright, so click.)
-    await ui.click('.nav-item:has-text("Library")');
-    await ui.waitForSelector('.grid .tile');
-    snap('05-library');
-    await ui.click('.nav-item:has-text("History")');
-    await ui.waitForSelector('.history-cols');
-    await ui.click('.player-side .icon-button[title="Queue"]');
-    await ui.waitForSelector('.queue-cols');
-    snap('06-queue');
-
-    // 9. Exports.
+    // 8. Exports of the Dig Pile (a wishlist), including the HTML shopping list.
     const out = path.join(userData, 'export');
     await app.evaluate(({ dialog }, out) => {
       dialog.showSaveDialog = async (_w, o) => ({ canceled: false, filePath: `${out}.${o.filters[0].extensions[0]}` });
     }, out);
-    for (const fmt of ['csv', 'm3u8', 'txt', 'json']) {
+    for (const fmt of ['csv', 'm3u8', 'txt', 'json', 'html']) {
       const file = await ui.evaluate((fmt) => window.campamp.playlists.export('dig-pile', fmt), fmt);
       assert.ok(fs.readFileSync(file, 'utf8').includes(savedUrl.split('/').pop()), `${fmt} export lists the saved release`);
     }
+
+    // 9. Link the fan page and sync the collection and wishlist.
+    await ui.click('.nav-item:has-text("Collection")');
+    await ui.fill('.link-account input', 'fan-user');
+    await ui.click('.link-account button.primary');
+    await until(async () => (await library()).sync.wishlist, 'collection and wishlist sync', 90000);
+    await until(async () => !(await ui.evaluate(() => window.campamp.account.syncState())).running, 'sync to finish', 20000);
+    let lib = await library();
+    assert.equal(lib.account.username, 'fan-user');
+    assert.equal(Object.keys(lib.collection).length, 22, 'every collection item loaded');
+    assert.equal(Object.keys(lib.wishlist).length, 9, 'every wishlist item loaded');
+    assert.deepEqual([lib.sync.collection.count, lib.sync.collection.expected], [22, 22]);
+    console.log('Synced', Object.keys(lib.collection).length, 'owned and', Object.keys(lib.wishlist).length, 'wishlisted');
+    snap('05-synced-dig');
+
+    // 10. A playlist from the collection; music you don't own is refused.
+    await ui.click('.nav-item:has-text("Collection")');
+    await ui.waitForSelector('.grid .tile');
+    await ui.fill('.querybar .search-field input', 'type:album');
+    await ui.click('.page-header button.primary');
+    await ui.waitForSelector('.playlist-header');
+    lib = await library();
+    const owned = lib.playlists.find((p) => p.kind === 'playlist');
+    assert.ok(owned && owned.entries.length > 0, 'playlist made from the collection');
+    assert.ok(owned.entries.every((e) => lib.collection[e.releaseUrl]), 'playlist holds only owned releases');
+    const wishUrl = Object.keys(lib.wishlist)[0];
+    const refused = await ui.evaluate(
+      ([id, url]) => window.campamp.library.saveRelease({ url, title: 'x' }, id),
+      [owned.id, wishUrl]
+    );
+    assert.equal(refused.refused, 'not-owned');
+    snap('06-playlist');
+
+    // 11. A wishlist playlist with buy links; Buy opens the release in Dig.
+    await ui.click('.nav-item:has-text("Wishlist")');
+    await ui.waitForSelector('.grid .tile');
+    snap('07-wishlist');
+    await ui.click('.page-header button.primary');
+    await ui.waitForSelector('.table-row.entry-cols.wish .buy-chip');
+    snap('08-wishlist-playlist');
+    const firstWish = (await library()).playlists.find((p) => p.kind === 'wishlist' && p.id !== 'dig-pile');
+    await ui.click('.table-row.entry-cols.wish .buy-chip');
+    await until(() => panelPage(new RegExp(firstWish.entries[0].releaseUrl.split('/').pop())), 'buy page in Dig');
+    await ui.waitForSelector('.now-viewing .nv-actions .buy');
+    snap('09-buy');
+    const html = await ui.evaluate((id) => window.campamp.playlists.export(id, 'html'), firstWish.id);
+    assert.equal((fs.readFileSync(html, 'utf8').match(/Buy on Bandcamp/g) ?? []).length, 9, 'a buy link per wishlist item');
+
+    // 12. History and queue render.
+    // (Menu shortcuts are native and do not reach the page through Playwright, so click.)
+    await ui.click('.nav-item:has-text("History")');
+    await ui.waitForSelector('.history-cols');
+    await ui.click('.player-side .icon-button[title="Queue"]');
+    await ui.waitForSelector('.queue-cols');
 
     await sleep(600);
     const stored = JSON.parse(fs.readFileSync(path.join(userData, 'library.json'), 'utf8'));

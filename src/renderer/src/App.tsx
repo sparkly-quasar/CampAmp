@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { BrowserState, Card, Library, PageReport } from '../../shared/types';
+import type { BrowserState, Card, Library, PageReport, SyncState } from '../../shared/types';
+import { isOwned as ownedIn } from '../../shared/types';
 import type { MatchContext } from '../../shared/query';
 import { AppContext, type AppContextValue, type View } from './components/common';
 import { Sidebar } from './components/Sidebar';
 import { PlayerBar } from './components/PlayerBar';
 import { DigView } from './views/DigView';
-import { HistoryView, LibraryView, PlaylistView, QueueView } from './views/LibraryViews';
+import { FanView, HistoryView, PlaylistView, QueueView } from './views/LibraryViews';
 import { player } from './player';
 
 const MAX_SESSION = 2000;
@@ -18,6 +19,7 @@ export function App() {
   const [report, setReport] = useState<PageReport>();
   const [session, setSession] = useState<Map<string, Card>>(() => new Map());
   const [toasts, setToasts] = useState<string[]>([]);
+  const [sync, setSync] = useState<SyncState>({ running: false, loaded: 0 });
   const omniboxRef = useRef<HTMLInputElement>(null);
   const pendingFocus = useRef(false);
 
@@ -42,12 +44,19 @@ export function App() {
       player.initVolume(lib.settings.volume);
     });
     void api.browser.getPage().then((r) => r && setReport(r));
+    void api.account.syncState().then(setSync);
     const offs = [
       api.library.onChange(setLibrary),
       api.browser.onState(setBrowserState),
+      api.account.onSync((state) => {
+        setSync(state);
+        if (state.result) toast(state.result);
+      }),
+      api.onNotice(toast),
       api.browser.onPage((r) => {
         setReport(r);
-        if (!r.cards.length) return;
+        // Fan pages list collections, not things you're digging through.
+        if (!r.cards.length || r.fan) return;
         setSession((prev) => {
           const next = new Map(prev);
           for (const card of r.cards) next.set(card.url, { ...next.get(card.url), ...card });
@@ -67,13 +76,13 @@ export function App() {
           setView({ name: 'dig' });
           pendingFocus.current = true;
           requestAnimationFrame(() => omniboxRef.current?.focus());
-        } else if (target === 'dig' || target === 'library' || target === 'history' || target === 'queue') {
+        } else if (['dig', 'collection', 'wishlist', 'history', 'queue'].includes(target)) {
           setView({ name: target } as View);
         }
       })
     ];
     return () => offs.forEach((off) => off());
-  }, [api]);
+  }, [api, toast]);
 
   useEffect(() => {
     if (view.name === 'dig' && pendingFocus.current) {
@@ -97,16 +106,22 @@ export function App() {
 
   // A deleted playlist's page falls back to the library.
   useEffect(() => {
-    if (library && view.name === 'playlist' && !library.playlists.some((p) => p.id === view.id)) setView({ name: 'library' });
+    if (library && view.name === 'playlist' && !library.playlists.some((p) => p.id === view.id)) setView({ name: 'collection' });
   }, [library, view]);
 
   const savedUrls = useMemo(
     () => new Set(library?.playlists.flatMap((p) => p.entries.map((e) => e.releaseUrl)) ?? []),
     [library]
   );
+  const isOwned = useCallback((url: string) => !!library && ownedIn(library, url), [library]);
   const matchContext = useMemo<MatchContext>(
-    () => ({ isSeen: (url) => !!library?.seen[url], isSaved: (url) => savedUrls.has(url) }),
-    [library, savedUrls]
+    () => ({
+      isSeen: (url) => !!library?.seen[url],
+      isSaved: (url) => savedUrls.has(url),
+      isOwned,
+      isWishlisted: (url) => !!library?.wishlist[url]
+    }),
+    [library, savedUrls, isOwned]
   );
   const sessionCards = useMemo(() => [...session.values()], [session]);
   const known = useMemo(() => {
@@ -117,7 +132,7 @@ export function App() {
 
   if (!library) return <div className="splash">CampAmp</div>;
 
-  const ctx: AppContextValue = { library, view, go, toast, openInDig, matchContext, savedUrls };
+  const ctx: AppContextValue = { library, view, go, toast, openInDig, matchContext, savedUrls, isOwned, sync };
 
   return (
     <AppContext.Provider value={ctx}>
@@ -133,7 +148,8 @@ export function App() {
               omniboxRef={omniboxRef}
             />
           )}
-          {view.name === 'library' && <LibraryView />}
+          {view.name === 'collection' && <FanView key="collection" tab="collection" />}
+          {view.name === 'wishlist' && <FanView key="wishlist" tab="wishlist" />}
           {view.name === 'history' && <HistoryView known={known} />}
           {view.name === 'queue' && <QueueView />}
           {view.name === 'playlist' && <PlaylistView id={view.id} />}

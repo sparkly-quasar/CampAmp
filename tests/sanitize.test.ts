@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canonicalReleaseUrl, cleanDate, isBcbitsUrl, mergeRelease, sanitizeReport, sanitizeRelease } from '../src/shared/sanitize.ts';
+import { canonicalReleaseUrl, cleanDate, cleanUsername, fanPageFromUrl, isBcbitsUrl, mergeRelease, sanitizeFanPage, sanitizeReport, sanitizeRelease } from '../src/shared/sanitize.ts';
 
 test('canonical release URLs', () => {
   assert.equal(canonicalReleaseUrl('https://Artist.Bandcamp.com/album/night-drive/?from=search#x'), 'https://artist.bandcamp.com/album/night-drive');
@@ -70,4 +70,32 @@ test('page reports dedupe cards and reject junk', () => {
   })!;
   assert.equal(report.cards.length, 1);
   assert.equal(sanitizeReport({ url: 'file:///etc/passwd', cards: [] }), undefined);
+});
+
+test('fan page URLs', () => {
+  assert.deepEqual(fanPageFromUrl('https://bandcamp.com/DJ-Someone'), { username: 'dj-someone', tab: 'collection' });
+  assert.deepEqual(fanPageFromUrl('https://bandcamp.com/dj-someone/wishlist?x=1'), { username: 'dj-someone', tab: 'wishlist' });
+  assert.equal(fanPageFromUrl('https://bandcamp.com/discover'), undefined);
+  assert.equal(fanPageFromUrl('https://bandcamp.com/search'), undefined);
+  assert.equal(fanPageFromUrl('https://artist.bandcamp.com/music'), undefined);
+  assert.equal(fanPageFromUrl('https://bandcamp.com.evil.com/someone'), undefined);
+  assert.equal(fanPageFromUrl('http://bandcamp.com/someone'), undefined);
+  assert.equal(fanPageFromUrl('https://bandcamp.com/someone/following'), undefined);
+  assert.equal(cleanUsername('@DJ-Someone '), 'dj-someone');
+  assert.equal(cleanUsername('https://bandcamp.com/dj-someone/wishlist'), 'dj-someone');
+  assert.equal(cleanUsername('no spaces allowed'), undefined);
+});
+
+test('fan pages are only trusted for the URL they came from', () => {
+  const items = [{ url: 'https://a.bandcamp.com/album/x?from=fanpage', title: 'X', date: '12 Jan 2021 10:00:00 GMT' }];
+  const ok = sanitizeFanPage({ tab: 'collection', ownPage: true, expected: '12', items }, 'https://bandcamp.com/dj-someone')!;
+  assert.equal(ok.username, 'dj-someone');
+  assert.equal(ok.expected, 12);
+  assert.equal(ok.items[0].url, 'https://a.bandcamp.com/album/x');
+  assert.equal(ok.items[0].date, '2021-01-12');
+  // A page claiming to be a wishlist while on the collection URL, or not on bandcamp.com at all, is ignored.
+  assert.equal(sanitizeFanPage({ tab: 'wishlist', items }, 'https://bandcamp.com/dj-someone'), undefined);
+  assert.equal(sanitizeFanPage({ tab: 'collection', items }, 'https://evil.example/dj-someone'), undefined);
+  const report = sanitizeReport({ url: 'https://someartist.bandcamp.com/album/y', cards: [], fan: { tab: 'collection', items } })!;
+  assert.equal(report.fan, undefined);
 });

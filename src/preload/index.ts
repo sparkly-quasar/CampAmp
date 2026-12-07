@@ -21,14 +21,24 @@ const api: CampAmpApi = {
     exportAll: () => ipcRenderer.invoke('library:export'),
     import: () => ipcRenderer.invoke('library:import')
   },
+  account: {
+    link: (username) => ipcRenderer.invoke('account:link', username),
+    unlink: () => ipcRenderer.invoke('account:unlink'),
+    sync: (tab) => ipcRenderer.invoke('account:sync', tab),
+    stopSync: () => ipcRenderer.invoke('account:sync-stop'),
+    syncState: () => ipcRenderer.invoke('account:sync-state'),
+    onSync: (listener) => subscribe('sync:state', listener)
+  },
   playlists: {
-    create: (name) => ipcRenderer.invoke('playlist:create', name),
+    create: (name, kind) => ipcRenderer.invoke('playlist:create', name, kind),
+    addMany: (id, urls) => ipcRenderer.invoke('playlist:add-many', id, urls),
+    removeOwned: (id) => ipcRenderer.invoke('playlist:remove-owned', id),
     rename: (id, name) => ipcRenderer.invoke('playlist:rename', id, name),
     remove: (id) => ipcRenderer.invoke('playlist:delete', id),
     removeEntries: (id, entryIds) => ipcRenderer.invoke('playlist:remove-entries', id, entryIds),
     moveEntry: (id, entryId, toIndex) => ipcRenderer.invoke('playlist:move-entry', id, entryId, toIndex),
     export: (id, format) => ipcRenderer.invoke('playlist:export', id, format),
-    choose: () => ipcRenderer.invoke('playlist:choose')
+    choose: (kind) => ipcRenderer.invoke('playlist:choose', kind)
   },
   browser: {
     navigate: (input) => ipcRenderer.invoke('browser:navigate', input),
@@ -37,6 +47,7 @@ const api: CampAmpApi = {
     reload: () => ipcRenderer.invoke('browser:reload'),
     stop: () => ipcRenderer.invoke('browser:stop'),
     showBuy: () => ipcRenderer.invoke('browser:show-buy'),
+    buy: (url) => ipcRenderer.invoke('browser:buy', url),
     setBounds: (rect) => ipcRenderer.send('browser:bounds', rect),
     openExternal: (url) => ipcRenderer.invoke('browser:open-external', url),
     onState: (listener) => subscribe('browser:state', listener),
@@ -51,6 +62,7 @@ const api: CampAmpApi = {
     releaseActions: (release) => ipcRenderer.invoke('menu:release', release)
   },
   onNavigate: (listener) => subscribe('app:navigate', listener),
+  onNotice: (listener) => subscribe('app:notice', listener),
   platform: process.platform
 };
 

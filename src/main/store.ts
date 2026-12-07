@@ -3,20 +3,37 @@
 import { promises as fs } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import type { Library, Playlist, PlaylistEntry, Release } from '../shared/types.ts';
-import { DIG_PILE_ID } from '../shared/types.ts';
-import { mergeRelease, sanitizeRelease } from '../shared/sanitize.ts';
+import type {
+  FanCard,
+  FanItem,
+  FanTab,
+  Library,
+  Playlist,
+  PlaylistEntry,
+  PlaylistKind,
+  Release,
+  SaveResult
+} from '../shared/types.ts';
+import { DIG_PILE_ID, isOwned } from '../shared/types.ts';
+import { cleanUsername, mergeRelease, releaseFromCard, sanitizeRelease } from '../shared/sanitize.ts';
 import type { ImportResult } from '../shared/export.ts';
 
 const MAX_SEEN = 50000;
 
-export function emptyLibrary(): Library {
+function digPile(): Playlist {
   const now = Date.now();
+  return { id: DIG_PILE_ID, kind: 'wishlist', name: 'Dig Pile', entries: [], createdAt: now, updatedAt: now };
+}
+
+export function emptyLibrary(): Library {
   return {
     version: 1,
     releases: {},
-    playlists: [{ id: DIG_PILE_ID, name: 'Dig Pile', entries: [], createdAt: now, updatedAt: now }],
+    playlists: [digPile()],
     seen: {},
+    collection: {},
+    wishlist: {},
+    sync: {},
     settings: { dimSeen: true, volume: 0.8 }
   };
 }
@@ -27,7 +44,11 @@ export class LibraryStore {
   private writing: Promise<void> = Promise.resolve();
   private listeners = new Set<(library: Library) => void>();
 
-  constructor(private readonly file: string) {}
+  private readonly file: string;
+
+  constructor(file: string) {
+    this.file = file;
+  }
 
   async load(): Promise<void> {
     try {
@@ -53,12 +74,18 @@ export class LibraryStore {
       if (release) lib.releases[release.url] = release;
     }
     if (Array.isArray(data.playlists) && data.playlists.length) {
-      lib.playlists = data.playlists.filter(
-        (p): p is Playlist => !!p && typeof p.id === 'string' && typeof p.name === 'string' && Array.isArray(p.entries)
-      );
+      lib.playlists = data.playlists
+        .filter((p): p is Playlist => !!p && typeof p.id === 'string' && typeof p.name === 'string' && Array.isArray(p.entries))
+        // Lists from before playlist kinds existed could hold anything: keep them as wishlists.
+        .map((p) => ({ ...p, kind: p.id === DIG_PILE_ID ? 'wishlist' : p.kind === 'playlist' ? 'playlist' : 'wishlist' }));
     }
-    if (!lib.playlists.some((p) => p.id === DIG_PILE_ID)) lib.playlists.unshift(emptyLibrary().playlists[0]);
+    if (!lib.playlists.some((p) => p.id === DIG_PILE_ID)) lib.playlists.unshift(digPile());
     if (data.seen && typeof data.seen === 'object') lib.seen = { ...data.seen };
+    if (data.collection && typeof data.collection === 'object') lib.collection = { ...data.collection };
+    if (data.wishlist && typeof data.wishlist === 'object') lib.wishlist = { ...data.wishlist };
+    if (data.sync && typeof data.sync === 'object') lib.sync = { ...data.sync };
+    const username = cleanUsername(data.account?.username);
+    if (username) lib.account = { username, linkedAt: data.account?.linkedAt ?? Date.now() };
     if (data.settings) lib.settings = { ...lib.settings, ...data.settings };
     return lib;
   }
@@ -72,7 +99,28 @@ export class LibraryStore {
     return () => this.listeners.delete(listener);
   }
 
+  private batchDepth = 0;
+  private batchDirty = false;
+
+  /** Run several changes, telling listeners once at the end. */
+  batch<T>(fn: () => T): T {
+    this.batchDepth++;
+    try {
+      return fn();
+    } finally {
+      this.batchDepth--;
+      if (this.batchDepth === 0 && this.batchDirty) {
+        this.batchDirty = false;
+        this.changed();
+      }
+    }
+  }
+
   private changed(): void {
+    if (this.batchDepth > 0) {
+      this.batchDirty = true;
+      return;
+    }
     for (const listener of this.listeners) listener(this.library);
     clearTimeout(this.writeTimer);
     this.writeTimer = setTimeout(() => void this.flush(), 400);
@@ -91,11 +139,15 @@ export class LibraryStore {
     return this.writing.catch((error) => console.error('Could not save library', error));
   }
 
+  isOwned(url: string): boolean {
+    return isOwned(this.library, url);
+  }
+
   isSaved(url: string): boolean {
     return this.library.playlists.some((p) => p.entries.some((e) => e.releaseUrl === url));
   }
 
-  /** Store or refresh release details. Only updates releases already in the library unless `force`. */
+  /** Store or refresh release details, for releases the library already uses (or when forced). */
   upsertRelease(release: Release, force = false): void {
     const stored = this.library.releases[release.url];
     if (!stored && !force) return;
@@ -123,15 +175,72 @@ export class LibraryStore {
     this.changed();
   }
 
+  // ---------- your Bandcamp account ----------
+
+  linkAccount(username: string): void {
+    const clean = cleanUsername(username);
+    if (!clean) return;
+    if (this.library.account?.username !== clean) {
+      // A different fan: what was synced belonged to the previous one.
+      this.library.collection = {};
+      this.library.wishlist = {};
+      this.library.sync = {};
+    }
+    this.library.account = { username: clean, linkedAt: Date.now() };
+    this.pruneReleases();
+    this.changed();
+  }
+
+  unlinkAccount(): void {
+    delete this.library.account;
+    this.library.collection = {};
+    this.library.wishlist = {};
+    this.library.sync = {};
+    this.pruneReleases();
+    this.changed();
+  }
+
+  /**
+   * Record items read from your fan page. `complete` means every item on the
+   * tab was loaded, so anything no longer there is dropped.
+   */
+  recordFanItems(tab: FanTab, items: FanCard[], options: { complete?: boolean; expected?: number } = {}): void {
+    const target: Record<string, FanItem> = this.library[tab];
+    const now = Date.now();
+    for (const item of items) {
+      const existing = target[item.url];
+      target[item.url] = { addedAt: existing?.addedAt ?? now, date: item.date ?? existing?.date };
+      const stored = this.library.releases[item.url];
+      if (!stored) this.library.releases[item.url] = releaseFromCard(item);
+      else if (!stored.artUrl && item.artUrl) stored.artUrl = item.artUrl;
+    }
+    if (options.complete) {
+      const present = new Set(items.map((i) => i.url));
+      for (const url of Object.keys(target)) if (!present.has(url)) delete target[url];
+      this.pruneReleases();
+    }
+    if (options.complete || items.length) {
+      this.library.sync[tab] = {
+        at: now,
+        count: Object.keys(target).length,
+        expected: options.expected ?? this.library.sync[tab]?.expected
+      };
+    }
+    this.changed();
+  }
+
+  // ---------- playlists ----------
+
   playlist(id: string): Playlist | undefined {
     return this.library.playlists.find((p) => p.id === id);
   }
 
-  createPlaylist(name: string): Playlist {
+  createPlaylist(name: string, kind: PlaylistKind): Playlist {
     const now = Date.now();
     const playlist: Playlist = {
       id: randomUUID(),
-      name: name.trim().slice(0, 120) || 'New playlist',
+      kind,
+      name: name.trim().slice(0, 120) || (kind === 'wishlist' ? 'New wishlist' : 'New playlist'),
       entries: [],
       createdAt: now,
       updatedAt: now
@@ -157,13 +266,23 @@ export class LibraryStore {
     this.changed();
   }
 
+  /** Which kind of list a release may go in: playlists for what you own, wishlists for the rest. */
+  kindFor(release: Pick<Release, 'url' | 'albumUrl'>): PlaylistKind {
+    const owned = this.isOwned(release.url) || (!!release.albumUrl && !!this.library.collection[release.albumUrl]);
+    return owned ? 'playlist' : 'wishlist';
+  }
+
   /**
-   * Add a release, or tracks of it, to a playlist. The same release (or track)
-   * is not added twice to one playlist.
+   * Add a release, or tracks of it, to a playlist. Playlists only take music
+   * you own; wishlists only take music you don't. Nothing is added twice.
    */
-  addToPlaylist(playlistId: string, release: Release, tracks?: PlaylistEntry['track'][]): number {
+  addToPlaylist(playlistId: string, release: Release, tracks?: PlaylistEntry['track'][]): SaveResult {
     const playlist = this.playlist(playlistId);
-    if (!playlist) return 0;
+    if (!playlist) return { added: 0, refused: 'missing' };
+    // The release may be a track page just read, not stored yet: check its album too.
+    const owned = this.isOwned(release.url) || (!!release.albumUrl && !!this.library.collection[release.albumUrl]);
+    if (playlist.kind === 'playlist' && !owned) return { added: 0, refused: 'not-owned' };
+    if (playlist.kind === 'wishlist' && owned) return { added: 0, refused: 'owned' };
     if (!this.library.releases[release.url] || release.updatedAt > 0) this.upsertRelease(release, true);
     const now = Date.now();
     const sameTrack = (a?: PlaylistEntry['track'], b?: PlaylistEntry['track']) =>
@@ -179,7 +298,7 @@ export class LibraryStore {
       playlist.updatedAt = now;
       this.changed();
     }
-    return added;
+    return { added };
   }
 
   removeEntries(playlistId: string, entryIds: string[]): void {
@@ -190,6 +309,15 @@ export class LibraryStore {
     playlist.updatedAt = Date.now();
     this.pruneReleases();
     this.changed();
+  }
+
+  /** Drop everything you now own from a wishlist. */
+  removeOwned(playlistId: string): number {
+    const playlist = this.playlist(playlistId);
+    if (!playlist || playlist.kind !== 'wishlist') return 0;
+    const owned = playlist.entries.filter((e) => this.isOwned(e.releaseUrl)).map((e) => e.id);
+    if (owned.length) this.removeEntries(playlistId, owned);
+    return owned.length;
   }
 
   moveEntry(playlistId: string, entryId: string, toIndex: number): void {
@@ -204,7 +332,7 @@ export class LibraryStore {
     this.changed();
   }
 
-  /** Remove a release from every playlist. */
+  /** Remove a release from every playlist and wishlist (not from your Bandcamp collection). */
   removeRelease(url: string): void {
     for (const playlist of this.library.playlists) {
       const before = playlist.entries.length;
@@ -215,9 +343,13 @@ export class LibraryStore {
     this.changed();
   }
 
-  /** Drop stored details of releases no playlist uses any more. */
+  /** Drop stored details of releases nothing uses any more. */
   private pruneReleases(): void {
-    const used = new Set(this.library.playlists.flatMap((p) => p.entries.map((e) => e.releaseUrl)));
+    const used = new Set([
+      ...this.library.playlists.flatMap((p) => p.entries.map((e) => e.releaseUrl)),
+      ...Object.keys(this.library.collection),
+      ...Object.keys(this.library.wishlist)
+    ]);
     for (const url of Object.keys(this.library.releases)) if (!used.has(url)) delete this.library.releases[url];
   }
 
@@ -233,6 +365,12 @@ export class LibraryStore {
     for (const release of data.releases) {
       this.library.releases[release.url] = mergeRelease(this.library.releases[release.url], release);
     }
+    // A library backup brings its collection along when it's the same (or no) linked fan.
+    if (data.username && (!this.library.account || this.library.account.username === data.username)) {
+      this.library.account = this.library.account ?? { username: data.username, linkedAt: Date.now() };
+      Object.assign(this.library.collection, data.collection);
+      Object.assign(this.library.wishlist, data.wishlist);
+    }
     const names = new Set(this.library.playlists.map((p) => p.name));
     for (const playlist of data.playlists) {
       let name = playlist.name;
@@ -245,7 +383,10 @@ export class LibraryStore {
           if (release) this.library.releases[release.url] = release;
         }
       }
-      this.library.playlists.push({ ...playlist, name });
+      // Someone else's playlist holds music you may not own: it arrives as a wishlist.
+      const kind: PlaylistKind =
+        playlist.kind === 'playlist' && playlist.entries.every((e) => this.isOwned(e.releaseUrl)) ? 'playlist' : 'wishlist';
+      this.library.playlists.push({ ...playlist, kind, name });
     }
     for (const [url, at] of Object.entries(data.seen)) {
       this.library.seen[url] = Math.max(this.library.seen[url] ?? 0, at);

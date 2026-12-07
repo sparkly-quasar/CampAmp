@@ -90,7 +90,7 @@ function card(rel) {
 }
 
 function home() {
-  return page('Discover (fixture)', `<h1>Discover</h1><p><a href="/search?q=night">Search "night"</a> · <a href="/search?q=dub">Search "dub"</a></p>
+  return page('Discover (fixture)', `<h1>Discover</h1><p><a href="/search?q=night">Search "night"</a> · <a href="/search?q=dub">Search "dub"</a> · <a href="/fan-user">Fan page</a></p>
 <div class="grid">${releases.slice(0, 18).map(card).join('')}</div>`);
 }
 
@@ -154,6 +154,66 @@ function release(rel) {
 <h3>If you like ${esc(rel.title)}, you may also like:</h3><div class="grid">${others.map(card).join('')}</div>`);
 }
 
+// A fan page: the collection (or wishlist) tab shows a first batch, and
+// "view all" plus scrolling loads the rest in batches, like Bandcamp's.
+const FAN = { collection: releases.slice(0, 22), wishlist: releases.slice(24, 33) };
+const BATCH = 6;
+
+function fanItem(rel, n) {
+  return `<li class="collection-item-container" data-tralbumid="${rel.i}" data-tralbumtype="${rel.kind === 'album' ? 'a' : 't'}">
+  <div class="collection-item-art-container"><img class="collection-item-art" src="${artUrl(rel)}" width="140" height="140"></div>
+  <div class="collection-title-details"><a class="item-link" href="${ORIGIN}${pathOf(rel)}?from=fanpage">
+    <div class="collection-item-title">${esc(rel.title)}${n % 7 === 3 ? '<span class="gift"> (gift given)</span>' : ''}</div>
+    <div class="collection-item-artist">by ${esc(rel.artist)}</div></a></div></li>`;
+}
+
+function fanPage(username, tab, own) {
+  const list = FAN[tab];
+  const blob = {
+    fan_data: { username, name: 'Fixture Fan', is_own_page: own },
+    collection_data: { item_count: FAN.collection.length, batch_size: BATCH },
+    wishlist_data: { item_count: FAN.wishlist.length, batch_size: BATCH },
+    item_cache: {
+      [tab]: Object.fromEntries(
+        list.slice(0, BATCH).map((r) => [
+          `${r.kind[0]}${r.i}`,
+          {
+            item_url: `${ORIGIN}${pathOf(r)}`,
+            item_title: r.title,
+            band_name: r.artist,
+            item_art_url: artUrl(r),
+            [tab === 'collection' ? 'purchased' : 'added']: new Date(Date.UTC(2024, 0, 1 + r.i)).toUTCString()
+          }
+        ])
+      )
+    }
+  };
+  const all = list.map((r, n) => fanItem(r, n));
+  const tabLink = (t) => `<li data-tab="${t}"><a href="/${username}${t === 'wishlist' ? '/wishlist' : ''}">${t} <span class="count">${FAN[t].length}</span></a></li>`;
+  return page(`${username}'s ${tab} (fixture)`, `
+<div id="pagedata" data-blob="${esc(JSON.stringify(blob))}"></div>
+<h1>${esc(username)}</h1>
+<ul id="grid-tabs">${tabLink('collection')}${tabLink('wishlist')}</ul>
+<div id="${tab}-items"><ol class="collection-grid">${all.slice(0, BATCH).join('')}</ol>
+<button class="show-more">view all ${list.length} items</button></div>
+<div style="height:120px"></div>
+<template id="rest">${all.slice(BATCH).join('')}</template>
+<script>
+  const grid = document.querySelector('#${tab}-items .collection-grid');
+  const rest = [...document.getElementById('rest').content.children];
+  let expanded = false, loading = false;
+  document.querySelector('.show-more').addEventListener('click', (e) => { expanded = true; e.target.style.display = 'none'; loadMore(); });
+  function loadMore() {
+    if (loading || !rest.length) return;
+    loading = true;
+    setTimeout(() => { rest.splice(0, ${BATCH}).forEach((li) => grid.append(li)); loading = false; }, 300);
+  }
+  window.addEventListener('scroll', () => {
+    if (expanded && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 200) loadMore();
+  });
+</script>`);
+}
+
 function art(i) {
   const r = rng(i * 13 + 1);
   const h = Math.floor(r() * 360);
@@ -188,6 +248,9 @@ http
     let m;
     if (url.pathname === '/') return send(200, 'text/html; charset=utf-8', home());
     if (url.pathname === '/search') return send(200, 'text/html; charset=utf-8', search(url.searchParams.get('q') ?? ''));
+    if ((m = /^\/(fan-user|other-fan)(\/wishlist)?\/?$/.exec(url.pathname))) {
+      return send(200, 'text/html; charset=utf-8', fanPage(m[1], m[2] ? 'wishlist' : 'collection', m[1] === 'fan-user'));
+    }
     if ((m = /^\/art\/(\d+)\.svg$/.exec(url.pathname))) return send(200, 'image/svg+xml', art(Number(m[1])));
     if ((m = /^\/stream\/(\d+-\d+)\.wav$/.exec(url.pathname))) return send(200, 'audio/wav', tone(m[1]));
     if ((m = /^\/(album|track)\/([\w-]+)$/.exec(url.pathname.replace(/\/$/, '')))) {

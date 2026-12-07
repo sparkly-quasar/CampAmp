@@ -129,6 +129,7 @@ function readRelease(): Record<string, unknown> | undefined {
     currency: offers?.priceCurrency,
     nameYourPrice: !!document.querySelector('.buyItemNyp') || /name your price/i.test(buyText),
     tracks,
+    albumUrl: canonical(tralbum?.album_url),
     updatedAt: Date.now()
   };
 }
@@ -224,6 +225,133 @@ function scan(): { release?: Record<string, unknown>; found: Found[] } {
   return { release, found };
 }
 
+
+// ---------- your fan page: collection and wishlist ----------
+
+interface FanOut {
+  tab: 'collection' | 'wishlist';
+  ownPage?: boolean;
+  expected?: number;
+  items: Array<CardOut & { date?: string }>;
+}
+
+function pageData(): any {
+  return jsonAttr('#pagedata', 'data-blob');
+}
+
+function fanTab(): 'collection' | 'wishlist' {
+  return /\/wishlist\/?$/.test(location.pathname) ? 'wishlist' : 'collection';
+}
+
+/** The container holding the active tab's items. */
+function fanContainer(tab: 'collection' | 'wishlist'): Element | null {
+  return (
+    document.querySelector(`#${tab}-items`) ??
+    document.querySelector(`#${tab}-grid`) ??
+    document.querySelector(`[id^="${tab}"] .collection-grid`) ??
+    null
+  );
+}
+
+function isFanPage(): boolean {
+  const blob = pageData();
+  return !!(blob?.fan_data || blob?.collection_data || document.querySelector('li.collection-item-container, #collection-items, #wishlist-items'));
+}
+
+function fanItemsFromDom(tab: 'collection' | 'wishlist'): FanOut['items'] {
+  const root = fanContainer(tab) ?? document;
+  const out: FanOut['items'] = [];
+  for (const li of root.querySelectorAll('li.collection-item-container')) {
+    // Items from the other tab can sit in the DOM too.
+    const inOther = li.closest(tab === 'collection' ? '#wishlist-items, #wishlist-grid' : '#collection-items, #collection-grid');
+    if (inOther) continue;
+    const link = li.querySelector<HTMLAnchorElement>('a.item-link, a[href*="/album/"], a[href*="/track/"]');
+    const url = canonical(link?.href);
+    if (!url) continue;
+    const titleEl = li.querySelector('.collection-item-title');
+    // Bandcamp puts extra notes (like "(gift given)") in child elements of the title.
+    const title = titleEl ? text(titleEl.firstChild as Element) ?? text(titleEl) : text(link);
+    out.push({
+      url,
+      title: title ?? url,
+      artist: text(li.querySelector('.collection-item-artist'))?.replace(/^by\s+/i, ''),
+      artUrl: imgSrc(li.querySelector<HTMLImageElement>('img.collection-item-art, img'))
+    });
+  }
+  return out;
+}
+
+function fanItemsFromBlob(tab: 'collection' | 'wishlist'): FanOut['items'] {
+  const cache = pageData()?.item_cache?.[tab];
+  if (!cache || typeof cache !== 'object') return [];
+  const out: FanOut['items'] = [];
+  for (const item of Object.values<any>(cache)) {
+    const url = canonical(item?.item_url ?? item?.tralbum_url);
+    if (!url) continue;
+    const artId = item?.item_art_id ?? item?.art_id;
+    out.push({
+      url,
+      title: item?.item_title ?? item?.album_title ?? url,
+      artist: item?.band_name,
+      artUrl: item?.item_art_url ?? (artId ? `https://f4.bcbits.com/img/a${String(artId).padStart(10, '0')}_16.jpg` : undefined),
+      date: tab === 'collection' ? item?.purchased : item?.added
+    });
+  }
+  return out;
+}
+
+function readFanPage(): FanOut | undefined {
+  if (!isFanPage()) return undefined;
+  const tab = fanTab();
+  const blob = pageData();
+  const byUrl = new Map<string, FanOut['items'][number]>();
+  // The page's own data has dates; the visible list has everything loaded so far.
+  for (const item of [...fanItemsFromBlob(tab), ...fanItemsFromDom(tab)]) {
+    byUrl.set(item.url, { ...item, ...byUrl.get(item.url), artUrl: byUrl.get(item.url)?.artUrl ?? item.artUrl });
+  }
+  const pageUser = location.pathname.split('/').filter(Boolean)[0]?.toLowerCase();
+  const signedIn = String(blob?.identities?.fan?.username ?? '').toLowerCase();
+  const ownPage = blob?.fan_data?.is_own_page === true || (!!signedIn && signedIn === pageUser);
+  const countText = text(document.querySelector(`[data-tab="${tab}"] .count, #grid-tabs [data-tab="${tab}"] .count`));
+  const expected = Number(blob?.[`${tab}_data`]?.item_count ?? countText?.replace(/\D/g, '')) || undefined;
+  return { tab, ownPage, expected, items: [...byUrl.values()] };
+}
+
+// ---------- loading every item, when you press Sync ----------
+
+let syncing: { timer: ReturnType<typeof setInterval>; stable: number; last: number } | undefined;
+
+function stopSync(): void {
+  if (syncing) clearInterval(syncing.timer);
+  syncing = undefined;
+}
+
+/**
+ * Does what you would do by hand: press "view all" and scroll to the bottom
+ * until the list stops growing. Runs in the visible panel, at scrolling pace.
+ */
+function startSync(): void {
+  stopSync();
+  const tab = fanTab();
+  const step = () => {
+    if (!syncing) return;
+    const container = fanContainer(tab) ?? document.body;
+    const more = container.querySelector<HTMLElement>('button.show-more, .show-more button, a.show-more');
+    if (more && more.offsetParent !== null) more.click();
+    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+    const page = readFanPage();
+    const count = page?.items.length ?? 0;
+    syncing.stable = count === syncing.last ? syncing.stable + 1 : 0;
+    syncing.last = count;
+    report(true);
+    const done = (page?.expected !== undefined && count >= page.expected) || syncing.stable >= 6;
+    ipcRenderer.send('campamp:sync-progress', { tab, loaded: count, expected: page?.expected, done });
+    if (done) stopSync();
+  };
+  syncing = { timer: setInterval(step, 1200), stable: 0, last: -1 };
+  step();
+}
+
 // ---------- chips on listing pages ----------
 
 const CHIP_CSS = `
@@ -234,6 +362,8 @@ const CHIP_CSS = `
   button.more { padding: 4px 6px; }
   .badge { padding: 4px 7px; border-radius: 999px; }
   .saved { background: #c6f36b; color: #17151f; }
+  .owned { background: #17151f; color: #c6f36b; }
+  .wishlist { background: #ffe1d3; color: #a6431c; }
   .seen { background: #e4e0d6; color: #5d5866; }
 `;
 
@@ -247,14 +377,22 @@ interface Chip {
 const chips = new Map<string, Chip>();
 let dimSeen = true;
 
-function renderChip(chip: Chip, status?: 'saved' | 'seen'): void {
+type Status = 'owned' | 'wishlist' | 'saved' | 'seen';
+
+function badge(kind: string, label: string): HTMLElement {
+  const el = document.createElement('span');
+  el.className = `badge ${kind}`;
+  el.textContent = label;
+  return el;
+}
+
+function renderChip(chip: Chip, status?: Status): void {
   const row = document.createElement('div');
   row.className = 'row';
-  if (status === 'saved') {
-    const badge = document.createElement('span');
-    badge.className = 'badge saved';
-    badge.textContent = 'In CampAmp';
-    row.append(badge);
+  if (status === 'owned') {
+    row.append(badge('owned', '\u2713 Owned'));
+  } else if (status === 'saved') {
+    row.append(badge('saved', 'In CampAmp'));
   } else {
     const save = document.createElement('button');
     save.textContent = '+ Dig Pile';
@@ -269,19 +407,15 @@ function renderChip(chip: Chip, status?: 'saved' | 'seen'): void {
   const more = document.createElement('button');
   more.className = 'more';
   more.textContent = '⋯';
-  more.title = 'Add to a CampAmp playlist';
+  more.title = status === 'owned' ? 'Add to a CampAmp playlist' : 'Add to a CampAmp wishlist';
   more.addEventListener('click', (event) => {
     event.preventDefault();
     event.stopPropagation();
     if (event.isTrusted) ipcRenderer.send('campamp:card-menu', chip.card);
   });
   row.append(more);
-  if (status === 'seen') {
-    const badge = document.createElement('span');
-    badge.className = 'badge seen';
-    badge.textContent = 'Seen';
-    row.append(badge);
-  }
+  if (status === 'wishlist') row.append(badge('wishlist', 'On your wishlist'));
+  if (status === 'seen') row.append(badge('seen', 'Seen'));
   const style = document.createElement('style');
   style.textContent = CHIP_CSS;
   chip.root.replaceChildren(style, row);
@@ -291,6 +425,8 @@ function renderChip(chip: Chip, status?: 'saved' | 'seen'): void {
 function decorate(found: Found[]): void {
   for (const { card, container } of found) {
     if (chips.has(card.url) && chips.get(card.url)!.host.isConnected) continue;
+    // Your own collection page needs no chips on every item.
+    if (container.matches('li.collection-item-container') && ownFanPage) continue;
     const host = document.createElement('span');
     host.className = 'campamp-chip';
     const root = host.attachShadow({ mode: 'closed' });
@@ -307,7 +443,7 @@ async function refreshStatuses(): Promise<void> {
   const urls = [...chips.keys()];
   if (!urls.length) return;
   const reply = (await ipcRenderer.invoke('campamp:card-status', urls)) as {
-    statuses: Record<string, 'saved' | 'seen'>;
+    statuses: Record<string, Status>;
     dimSeen: boolean;
   };
   dimSeen = reply.dimSeen;
@@ -317,18 +453,28 @@ async function refreshStatuses(): Promise<void> {
 // ---------- report to CampAmp ----------
 
 let lastSignature = '';
+let ownFanPage = false;
 
-function report(): void {
+function report(force = false): void {
   const { release, found } = scan();
+  const fan = readFanPage();
+  ownFanPage = !!fan?.ownPage;
   decorate(found);
   const payload = {
     url: location.href,
     title: document.title,
     release,
-    cards: found.map((f) => f.card)
+    cards: found.map((f) => f.card),
+    fan
   };
-  const signature = JSON.stringify([payload.url, release?.url, payload.cards.length, (release?.tracks as unknown[])?.length]);
-  if (signature !== lastSignature) {
+  const signature = JSON.stringify([
+    payload.url,
+    release?.url,
+    payload.cards.length,
+    (release?.tracks as unknown[])?.length,
+    fan?.items.length
+  ]);
+  if (force || signature !== lastSignature) {
     lastSignature = signature;
     ipcRenderer.send('campamp:page-report', payload);
   }
@@ -351,6 +497,8 @@ window.addEventListener('DOMContentLoaded', () => {
 window.addEventListener('load', () => scheduleReport(200));
 
 ipcRenderer.on('campamp:refresh', () => void refreshStatuses());
+ipcRenderer.on('campamp:sync-start', () => startSync());
+ipcRenderer.on('campamp:sync-stop', () => stopSync());
 
 ipcRenderer.on('campamp:show-buy', () => {
   const target = document.querySelector<HTMLElement>('#buyAlbumLink, .buyItem, .buy-link, [class*="buy" i]');

@@ -11,6 +11,46 @@ Bandcamp has no public API and blocks automated access, so CampAmp never makes
 requests of its own in bulk. Everything it knows comes from pages you open in its
 Bandcamp panel, read the way a browser extension would.
 
+![Collection: owned releases, some with files on disk, one playing from its file](docs/screenshots/collection.png)
+
+| | |
+| --- | --- |
+| ![Dig: Bandcamp search results with CampAmp's save chips and the dig session list](docs/screenshots/dig.png) | ![First-run setup: sign in on Bandcamp's own page](docs/screenshots/setup.png) |
+| **Dig** Bandcamp with save chips and a session list | **First-run setup** signs you in and runs the first sync |
+| ![Local files: watched folders and the Apple Music library, matched to Bandcamp](docs/screenshots/local-files.png) | |
+| **Local files** match your downloads to Bandcamp | |
+
+*Screenshots use CampAmp's made-up test pages, not real Bandcamp releases.*
+
+## Install
+
+Download the latest build from
+[Releases](https://github.com/sparkly-quasar/CampAmp/releases). There is a Mac
+build for Apple Silicon (M1 and later); on Windows, Linux or an Intel Mac, build
+it from source (see [Development](#development)).
+
+**CampAmp isn't code-signed or notarized by Apple yet**, so macOS won't open it
+with a plain double-click the first time. To install:
+
+1. Open the `.dmg` and drag **CampAmp** into **Applications**.
+2. Open CampAmp from Applications. macOS says it can't verify the app; click
+   **Done** (or **OK**), not Move to Trash.
+3. Open **System Settings → Privacy & Security**, scroll down to the message
+   about CampAmp, and click **Open Anyway**. Confirm with your password or
+   Touch ID.
+4. Open CampAmp again and click **Open**. From now on it opens normally.
+
+If macOS instead says the app **"is damaged and can't be opened"**, the download
+was quarantined more strictly. After dragging it to Applications, run this
+once in Terminal, then open it as usual:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/CampAmp.app
+```
+
+That only removes the "downloaded from the internet" flag from CampAmp itself.
+Only do this for a copy you downloaded from this repository's Releases page.
+
 ## Features
 
 - **Dig**: bandcamp.com in a panel with its own address bar. Type words to search
@@ -141,12 +181,15 @@ npm run smoke                # SHOTS=./shots npm run smoke also saves screenshot
 ### Packaging
 
 ```sh
-npm run dist:mac     # .dmg and .zip
-npm run dist:win     # NSIS installer
-npm run dist:linux   # AppImage and .deb
+npm run dist:mac            # .dmg and .zip, signed with your Developer ID
+npm run dist:mac:unsigned   # .dmg and .zip with an ad-hoc signature, for releases without a Developer ID
+npm run dist:win            # NSIS installer
+npm run dist:linux          # AppImage and .deb
 ```
 
-Installers land in `release/`. For a public release you will want code signing
+Installers land in `release/`. Releases so far use `dist:mac:unsigned`: an
+ad-hoc signature (and no hardened runtime, which an ad-hoc signature can't
+satisfy) gets the normal "Open Anyway" path in macOS instead of "damaged". For a public release you will want code signing
 (an Apple Developer ID with notarization, and a Windows code-signing
 certificate), or macOS and Windows will warn people away from the app. The icon
 is drawn by `scripts/make-icon.py`.

@@ -1,7 +1,7 @@
 {
   "name": "campamp",
   "productName": "CampAmp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A crate-digging desktop companion and player for Bandcamp",
   "author": "CampAmp contributors",
   "license": "UNLICENSED",

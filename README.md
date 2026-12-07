@@ -51,6 +51,22 @@ xattr -dr com.apple.quarantine /Applications/CampAmp.app
 That only removes the "downloaded from the internet" flag from CampAmp itself.
 Only do this for a copy you downloaded from this repository's Releases page.
 
+### Updates
+
+From 0.1.1 on, CampAmp asks GitHub for a newer release each time it starts. If
+there is one, choose **Install and Restart**: CampAmp downloads the release's
+Mac `.zip`, checks it against the SHA-256 checksum GitHub published for it and
+checks that the app inside is a validly signed CampAmp of that version, then
+replaces itself and relaunches. You can also pick **Later** or **Skip This
+Version**. To update this way, CampAmp has to be in Applications (or another
+folder you can write to), not running from the disk image. *File → Check for
+Updates…* checks any time, and *File → Check for Updates on Launch* turns the
+check off. The check only reads this repository's public release list; nothing
+about you or your library is sent.
+
+**Updating from 0.1.0:** 0.1.0 has no updater, so install 0.1.1 by hand once
+(the steps above). Later versions arrive on their own.
+
 ## Features
 
 - **Dig**: bandcamp.com in a panel with its own address bar. Type words to search
@@ -202,6 +218,7 @@ src/main/           Electron main process
   bandcamp.ts         the Bandcamp panel, checkout popups, background page reader
   store.ts            library.json in the user-data folder (atomic writes)
   local.ts            music files on this computer: watched folders, Apple Music, the campamp-local:// player URLs
+  updater.ts          checks GitHub releases on launch; on a Mac, downloads, verifies and swaps in the new app
 src/preload/
   index.ts            the typed bridge for CampAmp's own UI (window.campamp)
   bandcamp.ts         runs in Bandcamp pages: reads release and fan-page data,

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { BackgroundReader, BandcampPanel, configureBandcampSession } from './bandcamp.ts';
 import { LibraryStore } from './store.ts';
 import { LOCAL_SCHEME, LocalLibrary } from './local.ts';
+import { Updater } from './updater.ts';
 import { extensionOf } from '../shared/local.ts';
 import { exportPlaylist, parseImport, toLibraryJson } from '../shared/export.ts';
 import {
@@ -58,6 +59,7 @@ let panel: BandcampPanel | undefined;
 let reader: BackgroundReader | undefined;
 let store: LibraryStore;
 let local: LocalLibrary;
+let updater: Updater;
 let lastReport: PageReport | undefined;
 let lastSeenUrl: string | undefined;
 /** A release to show Bandcamp's buy button for once its page has loaded. */
@@ -706,6 +708,14 @@ function buildAppMenu(): void {
         { label: 'Check Bandcamp for New Items', click: () => void quickSync() },
         { label: 'Run Setup Again…', click: () => sendToUi('app:navigate', 'welcome') },
         { type: 'separator' },
+        { label: 'Check for Updates…', click: () => void updater.check(true) },
+        {
+          label: 'Check for Updates on Launch',
+          type: 'checkbox',
+          checked: store.get().settings.updateCheck !== false,
+          click: (item) => store.setSettings({ updateCheck: item.checked })
+        },
+        { type: 'separator' },
         process.platform === 'darwin' ? { role: 'close' } : { role: 'quit' }
       ]
     },
@@ -818,8 +828,16 @@ app.whenReady().then(async () => {
   registerUiHandlers();
   registerPanelHandlers();
   buildAppMenu();
+  updater = new Updater({
+    window: () => mainWindow,
+    notice,
+    skipped: () => store.get().settings.skippedVersion,
+    skip: (version) => store.setSettings({ skippedVersion: version })
+  });
   createWindow();
   quickSyncOnLaunch();
+  // Installed builds ask GitHub for a newer release once the window is up.
+  if (app.isPackaged && store.get().settings.updateCheck !== false) setTimeout(() => void updater.check(false), 8000);
   app.on('activate', () => {
     if (!mainWindow) createWindow();
   });

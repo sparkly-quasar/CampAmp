@@ -373,6 +373,8 @@ export class LibraryStore {
     if (typeof settings.volume === 'number' && settings.volume >= 0 && settings.volume <= 1) next.volume = settings.volume;
     if (typeof settings.onboarded === 'boolean') next.onboarded = settings.onboarded;
     if (typeof settings.quickSync === 'boolean') next.quickSync = settings.quickSync;
+    if (typeof settings.updateCheck === 'boolean') next.updateCheck = settings.updateCheck;
+    if (typeof settings.skippedVersion === 'string' && settings.skippedVersion.length < 64) next.skippedVersion = settings.skippedVersion;
     this.library.settings = next;
     this.changed();
   }

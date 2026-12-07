@@ -71,6 +71,10 @@ export interface Settings {
   onboarded?: boolean;
   /** On launch, read the first page of your fan page for new purchases and wishlist items (default on). */
   quickSync?: boolean;
+  /** On launch, ask GitHub whether a newer CampAmp has been released (default on). */
+  updateCheck?: boolean;
+  /** A release the user chose to skip; it isn't offered again on launch. */
+  skippedVersion?: string;
 }
 
 /** A release in your Bandcamp collection or on your Bandcamp wishlist. */

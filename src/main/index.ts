@@ -274,6 +274,52 @@ async function syncFanPage(tabs: FanTab[]): Promise<void> {
   }
 }
 
+/** Don't check again within this long of the last sync or check (say, across quick restarts). */
+const QUICK_SYNC_MIN_GAP_MS = 30 * 60 * 1000;
+let quickSyncing = false;
+
+/**
+ * The quick check on launch: reads only the first page of each fan-page tab, out
+ * of sight in the background reader (two page loads, no scrolling). Bandcamp
+ * lists the newest items first, so new purchases and wishlist items are on it.
+ * It only adds; a full sync is still what drops items that left Bandcamp.
+ */
+async function quickSync(): Promise<void> {
+  const library = store.get();
+  const username = library.account?.username;
+  if (!username || !reader || syncState.running || quickSyncing) return;
+  quickSyncing = true;
+  const found: string[] = [];
+  let behind = false;
+  try {
+    for (const tab of ['collection', 'wishlist'] as FanTab[]) {
+      if (syncState.running || store.get().account?.username !== username) return;
+      const before = new Set(Object.keys(store.get()[tab]));
+      const fan = await reader.readFan(fanPageUrl(username, tab, BANDCAMP_ORIGIN), tab);
+      if (!fan || fan.username !== username || syncState.running) continue;
+      const fresh = fan.items.filter((item) => !before.has(item.url)).length;
+      store.recordFanItems(tab, fan.items, { quick: true, expected: fan.expected });
+      if (fresh) found.push(`${fresh} new ${tab === 'collection' ? 'in your collection' : 'on your wishlist'}`);
+      if (fan.expected !== undefined && Object.keys(store.get()[tab]).length < fan.expected) behind = true;
+    }
+  } finally {
+    quickSyncing = false;
+  }
+  if (found.length) notice(`From Bandcamp: ${found.join(', ')}${behind ? '. Press Sync to load the rest.' : ''}`);
+  else if (behind) notice('Bandcamp lists more than CampAmp has loaded. Press Sync in Collection to load the rest.');
+}
+
+function quickSyncOnLaunch(): void {
+  const library = store.get();
+  if (!library.account || library.settings.quickSync === false) return;
+  const last = Math.max(
+    ...(['collection', 'wishlist'] as const).map((t) => Math.max(library.sync[t]?.at ?? 0, library.sync[t]?.checkedAt ?? 0))
+  );
+  if (Date.now() - last < QUICK_SYNC_MIN_GAP_MS) return;
+  // Let the window and the Bandcamp panel get going first.
+  setTimeout(() => void quickSync(), 5000);
+}
+
 async function chooseExportFormat(): Promise<ExportFormat | undefined> {
   if (!mainWindow) return undefined;
   return new Promise((resolve) => {
@@ -326,6 +372,7 @@ function registerUiHandlers(): void {
     syncFanPage(tab === 'collection' || tab === 'wishlist' ? [tab] : ['collection', 'wishlist'])
   );
   handle('account:sync-stop', () => syncAbort?.());
+  handle('account:quick-sync', () => quickSync());
   handle('account:sync-state', () => syncState);
   handle('library:remove-release', (url: unknown) => {
     if (typeof url === 'string') store.removeRelease(url);
@@ -434,6 +481,8 @@ function registerUiHandlers(): void {
   handle('browser:navigate', (input: unknown) => {
     if (typeof input === 'string') panel?.navigate(input.slice(0, 2048));
   });
+  handle('browser:sign-in', () => panel?.navigate(`${BANDCAMP_ORIGIN}/login`));
+  handle('browser:home', () => panel?.navigate(START_URL));
   handle('browser:back', () => panel?.contents.navigationHistory.goBack());
   handle('browser:forward', () => panel?.contents.navigationHistory.goForward());
   handle('browser:reload', () => panel?.contents.reload());
@@ -494,7 +543,7 @@ function registerPanelHandlers(): void {
     if (!report) return;
     if (report.release) rememberPage(report.release);
     if (source === 'background') {
-      reader?.reported(report.release?.url);
+      reader?.reported(report);
       return;
     }
     lastReport = report;
@@ -568,6 +617,8 @@ function buildAppMenu(): void {
         { label: 'Back Up Library…', click: () => sendToUi('app:navigate', 'backup') },
         { type: 'separator' },
         { label: 'Sync Bandcamp Collection and Wishlist', click: () => void syncFanPage(['collection', 'wishlist']) },
+        { label: 'Check Bandcamp for New Items', click: () => void quickSync() },
+        { label: 'Run Setup Again…', click: () => sendToUi('app:navigate', 'welcome') },
         { type: 'separator' },
         process.platform === 'darwin' ? { role: 'close' } : { role: 'quit' }
       ]
@@ -672,6 +723,7 @@ app.whenReady().then(async () => {
   registerPanelHandlers();
   buildAppMenu();
   createWindow();
+  quickSyncOnLaunch();
   app.on('activate', () => {
     if (!mainWindow) createWindow();
   });

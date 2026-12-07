@@ -3,7 +3,7 @@
 // checkout all happen here, on Bandcamp's own pages.
 
 import { BrowserWindow, Menu, WebContentsView, clipboard, session, shell, type WebContents } from 'electron';
-import type { BrowserState, Rect } from '../shared/types.ts';
+import type { BrowserState, FanPage, FanTab, PageReport, Rect } from '../shared/types.ts';
 import { canonicalReleaseUrl } from '../shared/sanitize.ts';
 
 export const BANDCAMP_PARTITION = 'persist:bandcamp';
@@ -185,7 +185,7 @@ export class BandcampPanel {
 export class BackgroundReader {
   private window: BrowserWindow | undefined;
   private queue: Promise<unknown> = Promise.resolve();
-  private waiting: ((url: string | undefined) => void) | undefined;
+  private waiting: ((report: PageReport | undefined) => void) | undefined;
 
   constructor(private readonly preload: string) {}
 
@@ -202,30 +202,45 @@ export class BackgroundReader {
     return this.window;
   }
 
-  /** Called by the main process when this reader's page reports a release. */
-  reported(releaseUrl: string | undefined): void {
-    this.waiting?.(releaseUrl);
+  /** Called by the main process with each report from this reader's page. */
+  reported(report: PageReport): void {
+    this.waiting?.(report);
   }
 
-  /** Load the page; resolves once its release was reported, or after the timeout. */
-  read(url: string, timeoutMs = 25000): Promise<boolean> {
+  /** Load a release page; resolves once its release was reported, or false after the timeout. */
+  async read(url: string, timeoutMs = 25000): Promise<boolean> {
+    return !!(await this.load(url, (report) => !!report.release, timeoutMs));
+  }
+
+  /** Load one tab of a fan page; resolves to what its first page lists, or undefined after the timeout. */
+  async readFan(url: string, tab: FanTab, timeoutMs = 25000): Promise<FanPage | undefined> {
+    const report = await this.load(
+      url,
+      // Early reports can come before the list is there; wait for items, or a count of none.
+      (r) => r.fan?.tab === tab && (r.fan.items.length > 0 || r.fan.expected === 0),
+      timeoutMs
+    );
+    return report?.fan;
+  }
+
+  private load(url: string, accept: (report: PageReport) => boolean, timeoutMs: number): Promise<PageReport | undefined> {
     const run = async () => {
       const window = this.ensureWindow();
-      const done = new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => finish(false), timeoutMs);
-        const finish = (ok: boolean) => {
+      const done = new Promise<PageReport | undefined>((resolve) => {
+        const timer = setTimeout(() => finish(undefined), timeoutMs);
+        const finish = (report: PageReport | undefined) => {
           clearTimeout(timer);
           this.waiting = undefined;
-          resolve(ok);
+          resolve(report);
         };
-        this.waiting = (reported) => {
-          if (reported) finish(true);
+        this.waiting = (report) => {
+          if (report && accept(report)) finish(report);
         };
       });
-      window.webContents.loadURL(url).catch(() => this.waiting?.(undefined));
-      const ok = await done;
+      window.webContents.loadURL(url).catch(() => undefined);
+      const report = await done;
       void window.webContents.loadURL('about:blank').catch(() => undefined);
-      return ok;
+      return report;
     };
     const result = this.queue.then(run, run);
     this.queue = result.catch(() => undefined);

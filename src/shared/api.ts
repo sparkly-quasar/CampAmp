@@ -35,6 +35,8 @@ export interface CampAmpApi {
     /** Load every item of your collection and wishlist (or one tab) from your fan page. */
     sync(tab?: FanTab): Promise<void>;
     stopSync(): Promise<void>;
+    /** Read the first page of each tab out of sight and add anything new. */
+    quickSync(): Promise<void>;
     syncState(): Promise<SyncState>;
     onSync(listener: (state: SyncState) => void): () => void;
   };
@@ -54,6 +56,10 @@ export interface CampAmpApi {
   };
   browser: {
     navigate(input: string): Promise<void>;
+    /** Open Bandcamp's sign-in page in the panel. */
+    signIn(): Promise<void>;
+    /** Back to the start page (Discover). */
+    home(): Promise<void>;
     back(): Promise<void>;
     forward(): Promise<void>;
     reload(): Promise<void>;

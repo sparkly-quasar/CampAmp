@@ -452,6 +452,14 @@ async function refreshStatuses(): Promise<void> {
 
 // ---------- report to CampAmp ----------
 
+/** The signed-in fan's username, from the page's own data, or from their own fan page's address. */
+function signedInAs(fan: FanOut | undefined): string | undefined {
+  const fromBlob = pageData()?.identities?.fan?.username;
+  if (typeof fromBlob === 'string' && fromBlob) return fromBlob;
+  if (fan?.ownPage) return location.pathname.split('/').filter(Boolean)[0];
+  return undefined;
+}
+
 let lastSignature = '';
 let ownFanPage = false;
 
@@ -465,14 +473,16 @@ function report(force = false): void {
     title: document.title,
     release,
     cards: found.map((f) => f.card),
-    fan
+    fan,
+    signedInAs: signedInAs(fan)
   };
   const signature = JSON.stringify([
     payload.url,
     release?.url,
     payload.cards.length,
     (release?.tracks as unknown[])?.length,
-    fan?.items.length
+    fan?.items.length,
+    payload.signedInAs
   ]);
   if (force || signature !== lastSignature) {
     lastSignature = signature;

@@ -53,6 +53,8 @@ async function until(fn, label, timeout = 15000) {
       console.error('UI error:', e.message);
       failed = true;
     });
+    // A fresh library opens the first-run setup; this run goes straight to the app.
+    await ui.click('.welcome [data-skip]');
     await ui.waitForSelector('.app');
     const library = () => ui.evaluate(() => window.campamp.library.get());
     const panelPage = (re) => app.windows().find((p) => re.test(p.url()));

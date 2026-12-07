@@ -54,6 +54,19 @@ test('only a complete sync drops items that left the collection', () => {
   assert.deepEqual({ count: store.get().sync.collection!.count, expected: store.get().sync.collection!.expected }, { count: 1, expected: 1 });
 });
 
+test('a quick check only adds, and keeps the time of the last full sync', () => {
+  const store = fresh();
+  store.linkAccount('dj-someone');
+  store.recordFanItems('collection', [{ url: release('a').url, title: 'a' }, { url: release('b').url, title: 'b' }], { complete: true, expected: 2 });
+  const fullAt = store.get().sync.collection!.at;
+  store.recordFanItems('collection', [{ url: release('new').url, title: 'new' }, { url: release('a').url, title: 'a' }], { quick: true, expected: 3 });
+  const info = store.get().sync.collection!;
+  assert.deepEqual(Object.keys(store.get().collection).sort(), [release('a').url, release('b').url, release('new').url].sort());
+  assert.equal(info.at, fullAt);
+  assert.ok(info.checkedAt! >= fullAt);
+  assert.deepEqual([info.count, info.expected], [3, 3]);
+});
+
 test('linking a different fan clears the previous collection', () => {
   const store = fresh();
   store.linkAccount('one');

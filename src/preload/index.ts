@@ -26,6 +26,7 @@ const api: CampAmpApi = {
     unlink: () => ipcRenderer.invoke('account:unlink'),
     sync: (tab) => ipcRenderer.invoke('account:sync', tab),
     stopSync: () => ipcRenderer.invoke('account:sync-stop'),
+    quickSync: () => ipcRenderer.invoke('account:quick-sync'),
     syncState: () => ipcRenderer.invoke('account:sync-state'),
     onSync: (listener) => subscribe('sync:state', listener)
   },
@@ -42,6 +43,8 @@ const api: CampAmpApi = {
   },
   browser: {
     navigate: (input) => ipcRenderer.invoke('browser:navigate', input),
+    signIn: () => ipcRenderer.invoke('browser:sign-in'),
+    home: () => ipcRenderer.invoke('browser:home'),
     back: () => ipcRenderer.invoke('browser:back'),
     forward: () => ipcRenderer.invoke('browser:forward'),
     reload: () => ipcRenderer.invoke('browser:reload'),

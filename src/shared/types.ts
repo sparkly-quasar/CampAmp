@@ -67,6 +67,10 @@ export interface Settings {
   /** Fade releases you have already opened on Bandcamp listing pages. */
   dimSeen: boolean;
   volume: number;
+  /** The first-run setup was finished or skipped. */
+  onboarded?: boolean;
+  /** On launch, read the first page of your fan page for new purchases and wishlist items (default on). */
+  quickSync?: boolean;
 }
 
 /** A release in your Bandcamp collection or on your Bandcamp wishlist. */
@@ -84,6 +88,8 @@ export interface SyncInfo {
   count: number;
   /** Bandcamp's own count of items, when the page showed it. */
   expected?: number;
+  /** Last quick check for new items (first page only), when newer than a full sync. */
+  checkedAt?: number;
 }
 
 export interface Library {
@@ -147,6 +153,8 @@ export interface PageReport {
   release?: Release;
   cards: Card[];
   fan?: FanPage;
+  /** Username of the fan signed in to Bandcamp in the panel, when the page says. */
+  signedInAs?: string;
 }
 
 export interface SyncState {

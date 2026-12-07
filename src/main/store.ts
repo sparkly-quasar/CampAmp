@@ -204,7 +204,12 @@ export class LibraryStore {
    * Record items read from your fan page. `complete` means every item on the
    * tab was loaded, so anything no longer there is dropped.
    */
-  recordFanItems(tab: FanTab, items: FanCard[], options: { complete?: boolean; expected?: number } = {}): void {
+  /**
+   * complete: the whole tab loaded, so items not in it are dropped.
+   * quick: only the first page was read (newest items); nothing is dropped and
+   * the last full sync's time is kept.
+   */
+  recordFanItems(tab: FanTab, items: FanCard[], options: { complete?: boolean; quick?: boolean; expected?: number } = {}): void {
     const target: Record<string, FanItem> = this.library[tab];
     const now = Date.now();
     for (const item of items) {
@@ -219,7 +224,16 @@ export class LibraryStore {
       for (const url of Object.keys(target)) if (!present.has(url)) delete target[url];
       this.pruneReleases();
     }
-    if (options.complete || items.length) {
+    if (options.quick && !options.complete) {
+      const previous = this.library.sync[tab];
+      this.library.sync[tab] = {
+        // 0 until a full sync has run, so the header doesn't claim one did.
+        at: previous?.at ?? 0,
+        count: Object.keys(target).length,
+        expected: options.expected ?? previous?.expected,
+        checkedAt: now
+      };
+    } else if (options.complete || items.length) {
       this.library.sync[tab] = {
         at: now,
         count: Object.keys(target).length,
@@ -357,6 +371,8 @@ export class LibraryStore {
     const next = { ...this.library.settings };
     if (typeof settings.dimSeen === 'boolean') next.dimSeen = settings.dimSeen;
     if (typeof settings.volume === 'number' && settings.volume >= 0 && settings.volume <= 1) next.volume = settings.volume;
+    if (typeof settings.onboarded === 'boolean') next.onboarded = settings.onboarded;
+    if (typeof settings.quickSync === 'boolean') next.quickSync = settings.quickSync;
     this.library.settings = next;
     this.changed();
   }

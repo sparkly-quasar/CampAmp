@@ -97,10 +97,19 @@ export function FanView({ tab }: { tab: FanTab }) {
             {account.username} · {shown.length === releases.length ? `${releases.length} releases` : `${shown.length} of ${releases.length} releases`}
             {' · '}
             {running ? `syncing, ${sync.loaded}${sync.expected ? ` of ${sync.expected}` : ''} loaded` : `synced ${timeAgo(info?.at)}`}
+            {!running && info?.checkedAt && info.checkedAt > info.at && `, checked for new ${timeAgo(info.checkedAt)}`}
             {incomplete && !running && ` · Bandcamp lists ${info!.expected}, sync again to load the rest`}
           </p>
         </div>
         <div className="header-actions">
+          <label className="toggle" title="Each time CampAmp starts, read the first page of your fan page for new purchases and wishlist items">
+            <input
+              type="checkbox"
+              checked={library.settings.quickSync !== false}
+              onChange={(e) => void window.campamp.library.setSettings({ quickSync: e.target.checked })}
+            />
+            <span>Check on launch</span>
+          </label>
           {running ? (
             <button className="button" onClick={() => void window.campamp.account.stopSync()}>
               Stop sync

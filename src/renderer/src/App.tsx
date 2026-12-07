@@ -6,6 +6,7 @@ import { AppContext, type AppContextValue, type View } from './components/common
 import { Sidebar } from './components/Sidebar';
 import { PlayerBar } from './components/PlayerBar';
 import { DigView } from './views/DigView';
+import { Welcome } from './views/Welcome';
 import { FanView, HistoryView, PlaylistView, QueueView } from './views/LibraryViews';
 import { player } from './player';
 
@@ -20,6 +21,8 @@ export function App() {
   const [session, setSession] = useState<Map<string, Card>>(() => new Map());
   const [toasts, setToasts] = useState<string[]>([]);
   const [sync, setSync] = useState<SyncState>({ running: false, loaded: 0 });
+  /** The first-run setup is showing. */
+  const [welcome, setWelcome] = useState(false);
   const omniboxRef = useRef<HTMLInputElement>(null);
   const pendingFocus = useRef(false);
 
@@ -42,6 +45,8 @@ export function App() {
     void api.library.get().then((lib) => {
       setLibrary(lib);
       player.initVolume(lib.settings.volume);
+      // Libraries linked before setup existed count as set up.
+      if (!lib.settings.onboarded && !lib.account) setWelcome(true);
     });
     void api.browser.getPage().then((r) => r && setReport(r));
     void api.account.syncState().then(setSync);
@@ -70,7 +75,8 @@ export function App() {
         else void player.previous();
       }),
       api.onNavigate((target) => {
-        if (target === 'import') void api.library.import();
+        if (target === 'welcome') setWelcome(true);
+        else if (target === 'import') void api.library.import();
         else if (target === 'backup') void api.library.exportAll();
         else if (target === 'omnibox') {
           setView({ name: 'dig' });
@@ -131,6 +137,23 @@ export function App() {
   }, [session, report]);
 
   if (!library) return <div className="splash">CampAmp</div>;
+
+  if (welcome) {
+    return (
+      <Welcome
+        library={library}
+        report={report}
+        sync={sync}
+        onFinish={(next) => {
+          void api.library.setSettings({ onboarded: true });
+          // Skipped: leave Bandcamp's sign-in page for the usual start page.
+          if (!next) void api.browser.home();
+          setWelcome(false);
+          setView(next === 'collection' ? { name: 'collection' } : { name: 'dig' });
+        }}
+      />
+    );
+  }
 
   const ctx: AppContextValue = { library, view, go, toast, openInDig, matchContext, savedUrls, isOwned, sync };
 

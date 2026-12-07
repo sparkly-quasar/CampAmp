@@ -90,7 +90,7 @@ function card(rel) {
 }
 
 function home() {
-  return page('Discover (fixture)', `<h1>Discover</h1><p><a href="/search?q=night">Search "night"</a> · <a href="/search?q=dub">Search "dub"</a> · <a href="/fan-user">Fan page</a></p>
+  return page('Discover (fixture)', `<h1>Discover</h1><p><a href="/search?q=night">Search "night"</a> · <a href="/search?q=dub">Search "dub"</a> · <a href="/fan-user">Fan page</a> · <a href="/login">Log in</a> · <a href="/logout">Log out</a></p>
 <div class="grid">${releases.slice(0, 18).map(card).join('')}</div>`);
 }
 
@@ -167,10 +167,11 @@ function fanItem(rel, n) {
     <div class="collection-item-artist">by ${esc(rel.artist)}</div></a></div></li>`;
 }
 
-function fanPage(username, tab, own) {
+function fanPage(username, tab, own, signedIn) {
   const list = FAN[tab];
   const blob = {
     fan_data: { username, name: 'Fixture Fan', is_own_page: own },
+    ...(signedIn ? { identities: { fan: { username: signedIn } } } : {}),
     collection_data: { item_count: FAN.collection.length, batch_size: BATCH },
     wishlist_data: { item_count: FAN.wishlist.length, batch_size: BATCH },
     item_cache: {
@@ -246,23 +247,44 @@ http
       res.end(body);
     };
     let m;
-    if (url.pathname === '/') return send(200, 'text/html; charset=utf-8', home());
-    if (url.pathname === '/search') return send(200, 'text/html; charset=utf-8', search(url.searchParams.get('q') ?? ''));
+    // A pretend sign-in: a cookie names the fan, and pages then say who is signed in, like Bandcamp's page data.
+    const signedIn = /(?:^|;\s*)fixture_fan=([\w-]+)/.exec(req.headers.cookie ?? '')?.[1];
+    if (url.pathname === '/login' || url.pathname === '/logout') {
+      const as = url.pathname === '/login' ? url.searchParams.get('as') : null;
+      if (url.pathname === '/logout' || as) {
+        res.writeHead(302, {
+          Location: as ? `/${as}` : '/',
+          'Set-Cookie': as ? `fixture_fan=${encodeURIComponent(as)}; Path=/` : 'fixture_fan=; Path=/; Max-Age=0',
+          'Cache-Control': 'no-store'
+        });
+        return res.end();
+      }
+      return send(200, 'text/html; charset=utf-8', page('Log in (fixture)', `<h1>Log in</h1>
+<p>No password here: this is a made-up sign-in page for local development.</p>
+<p><a id="login" href="/login?as=fan-user">Sign in as fan-user</a></p>`));
+    }
+    const html = (body) => {
+      if (!signedIn || body.includes('id="pagedata"')) return send(200, 'text/html; charset=utf-8', body);
+      const blob = esc(JSON.stringify({ identities: { fan: { username: signedIn } } }));
+      return send(200, 'text/html; charset=utf-8', body.replace('<main>', `<main><div id="pagedata" data-blob="${blob}"></div>`));
+    };
+    if (url.pathname === '/') return html(home());
+    if (url.pathname === '/search') return html(search(url.searchParams.get('q') ?? ''));
     if ((m = /^\/(fan-user|other-fan)(\/wishlist)?\/?$/.exec(url.pathname))) {
-      return send(200, 'text/html; charset=utf-8', fanPage(m[1], m[2] ? 'wishlist' : 'collection', m[1] === 'fan-user'));
+      return send(200, 'text/html; charset=utf-8', fanPage(m[1], m[2] ? 'wishlist' : 'collection', m[1] === 'fan-user', signedIn));
     }
     if ((m = /^\/art\/(\d+)\.svg$/.exec(url.pathname))) return send(200, 'image/svg+xml', art(Number(m[1])));
     if ((m = /^\/stream\/(\d+-\d+)\.wav$/.exec(url.pathname))) return send(200, 'audio/wav', tone(m[1]));
     if ((m = /^\/(album|track)\/([\w-]+)$/.exec(url.pathname.replace(/\/$/, '')))) {
       const direct = releases.find((r) => r.kind === m[1] && r.slug === m[2]);
-      if (direct) return send(200, 'text/html; charset=utf-8', release(direct));
+      if (direct) return html(release(direct));
       const sub = /^(.*)-t(\d+)$/.exec(m[2]);
       const parent = sub && releases.find((r) => r.slug === sub[1]);
       if (parent) {
         const t = parent.tracks[Number(sub[2]) - 1];
         if (t) {
           const single = { ...parent, kind: 'track', slug: m[2], title: t.title, tracks: [t] };
-          return send(200, 'text/html; charset=utf-8', release(single));
+          return html(release(single));
         }
       }
     }

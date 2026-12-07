@@ -6,7 +6,7 @@ import { Art, QueryBar, formatPrice, formatTime, reportSave, useApp, year } from
 import { player, releaseItems } from '../player';
 
 /** The area the Bandcamp panel is drawn over; reports its position to the main process. */
-function BrowserSlot() {
+export function BrowserSlot() {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = ref.current;

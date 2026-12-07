@@ -31,9 +31,17 @@ Bandcamp panel, read the way a browser extension would.
   press **Sync**. CampAmp opens your collection and wishlist pages in the visible
   panel and loads them the way scrolling would, then lists everything you own
   and everything you've wishlisted, with the tag cloud and search language.
-  Nothing is fetched in the background; sync only runs when you ask. Releases
-  that disappear from Bandcamp are only dropped after a sync that loaded the
-  whole page.
+  Releases that disappear from Bandcamp are only dropped after a sync that
+  loaded the whole page.
+- **First-run setup**: a short wizard signs you in on Bandcamp's own page,
+  fills in your username from the signed-in account, and runs the first sync.
+  *File → Run Setup Again…* brings it back.
+- **Check on launch**: each time CampAmp starts (at most every 30 minutes), it
+  opens the first page of your collection and wishlist out of sight, two page
+  loads with no scrolling, and adds anything new. Bandcamp lists the newest
+  first, so new purchases show up without a full sync. It only adds; a full
+  Sync is what notices items that left. Turn it off with *Check on launch* in
+  Collection, or run it any time from *File → Check Bandcamp for New Items*.
 - **Playlists are for music you own.** CampAmp refuses to add something that
   isn't in your collection to a playlist (a single track counts as owned when you
   own its album). Filter your collection and click *Make playlist from these*.

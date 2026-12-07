@@ -191,6 +191,8 @@ export function sanitizeReport(input: unknown, options?: SanitizeOptions): PageR
   };
   const fan = sanitizeFanPage(p.fan, p.url, options);
   if (fan) report.fan = fan;
+  const signedInAs = cleanUsername(p.signedInAs);
+  if (signedInAs) report.signedInAs = signedInAs;
   return report;
 }
 

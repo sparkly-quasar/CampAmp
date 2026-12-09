@@ -1669,3 +1669,131 @@ input[type='range']:disabled {
   text-transform: uppercase;
   vertical-align: 2px;
 }
+
+/* ---------- the Collection's "what you can do here" card ---------- */
+
+.intro-card {
+  position: relative;
+  margin: -6px 0 20px;
+  padding: 16px 44px 14px 20px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--lime);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+}
+.intro-card h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+.intro-card ol {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+}
+.intro-card strong {
+  color: var(--text);
+}
+.intro-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+}
+.link.code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.92em;
+}
+
+/* ---------- playlists on Bandcamp ---------- */
+
+.nv-link {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.nv-link select {
+  max-width: 220px;
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 7px 8px;
+  font: inherit;
+}
+.now-viewing.listing .button {
+  margin-left: auto;
+  flex: none;
+}
+
+.bc-panel {
+  margin: -8px 0 22px;
+  padding: 16px 20px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+}
+.bc-panel header {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+.bc-panel h3 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+.bc-panel .subtle {
+  max-width: 760px;
+}
+.bc-panel .small {
+  margin-top: 8px;
+  font-size: 12.5px;
+}
+.bc-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 12px;
+}
+.bc-steps {
+  margin: 12px 0;
+  padding-left: 22px;
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+}
+.bc-steps li.done {
+  color: var(--faint);
+  text-decoration: line-through;
+  text-decoration-color: var(--lime);
+}
+.bc-steps strong {
+  color: var(--text);
+}
+.bc-list {
+  max-height: 300px;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+  margin-top: 10px;
+}
+.bc-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 6px 2px;
+  border-bottom: 1px solid var(--line);
+}
+.bc-tick {
+  width: 26px;
+  text-align: center;
+  font: 600 12px ui-monospace, Menlo, monospace;
+  color: var(--faint);
+}
+.bc-row.done .bc-tick {
+  color: var(--lime);
+  font-size: 15px;
+}
+.bc-row.done .bc-title {
+  color: var(--muted);
+}

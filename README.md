@@ -88,7 +88,8 @@ about you or your library is sent.
   panel and loads them the way scrolling would, then lists everything you own
   and everything you've wishlisted, with the tag cloud and search language.
   Releases that disappear from Bandcamp are only dropped after a sync that
-  loaded the whole page.
+  loaded the whole page. *Play all* and *Shuffle* play what the search is
+  showing, and a short card (until you close it) says what the page is for.
 - **First-run setup**: a short wizard signs you in on Bandcamp's own page,
   fills in your username from the signed-in account, and runs the first sync.
   *File → Run Setup Again…* brings it back.
@@ -114,6 +115,23 @@ about you or your library is sent.
 - **Playlists are for music you own.** CampAmp refuses to add something that
   isn't in your collection to a playlist (a single track counts as owned when you
   own its album). Filter your collection and click *Make playlist from these*.
+- **Playlists on Bandcamp.** Bandcamp has its own playlists (tracks you own,
+  shareable by link once public), but builds and edits them only in its phone
+  app. CampAmp reads them and helps you make them:
+  - *Bring them in.* Sync also reads your Playlists tab on Bandcamp and imports
+    each playlist on it (*File → Import My Bandcamp Playlists* does just that).
+    On any Bandcamp playlist page in Dig, *Import to CampAmp* does one, and a
+    `↓ CampAmp` chip sits next to every playlist link. A playlist imported this
+    way follows Bandcamp's: reading it again brings over changes made in the app.
+  - *Put one on Bandcamp.* On a CampAmp playlist, *Put on Bandcamp* gives the
+    steps and a checklist (whole releases spelled out track by track, since
+    Bandcamp's playlists hold tracks), with *Copy the list* to have it on your
+    phone. Open the finished playlist in Dig and pick the CampAmp playlist in the
+    bar (a playlist with the same name is picked for you): its tracks get ticked
+    off, and again each time you reload it after adding more.
+  - Bandcamp's page holds only the first part of a long playlist, and CampAmp
+    makes no requests of its own to fetch the rest; it says when an import is
+    partial.
 - **Wishlists are for music you don't own yet.** The Dig Pile is the default
   one, and you can make as many as you like (or one straight from your synced
   Bandcamp wishlist). Every row has a **Buy** button that opens Bandcamp's
@@ -122,7 +140,9 @@ about you or your library is sent.
   shopping list** with a buy link per release.
 - **Playlists and wishlists** hold whole releases or single tracks, reorder by
   drag and drop, and rename by double-click.
-- **Player**: Bandcamp's 128 kbps preview streams, with queue, shuffle, repeat,
+- **Player**: Bandcamp's streams (128 kbps; for music you own, when you're
+  signed in, the better MP3 V0 stream Bandcamp gives owners, falling back to
+  128 kbps if that won't play), with queue, shuffle, repeat,
   seek, volume and OS media keys. Playing something you saved earlier reads its
   page again in the background (one page, on your click) because Bandcamp's
   stream links expire.
@@ -224,7 +244,8 @@ src/preload/
   bandcamp.ts         runs in Bandcamp pages: reads release and fan-page data,
                       adds the chips, loads fan pages during a sync
 src/renderer/       React UI (sidebar, Dig, library, playlists, player)
-src/shared/         types, search language, sanitizing, export formats
+src/shared/         types, search language, sanitizing, export formats,
+                      Bandcamp playlists (bcplaylist.ts)
 scripts/            fixture server, smoke test, icon generator
 tests/              unit tests (node --test)
 ```
@@ -247,12 +268,17 @@ API. Payment details are only ever typed into Bandcamp's or PayPal's own pages.
   your own fan page when you're signed in, so sign in in the panel before
   syncing. Very large collections take a while, since they load at scrolling
   speed.
+- **Bandcamp playlists are read-only from here.** As of late 2026 Bandcamp
+  has no way to build or edit a playlist on the web, so CampAmp can't make one
+  for you; it gives you the checklist and checks the result.
 - **Bot protection.** Bandcamp shows a JavaScript challenge to some traffic. In
   the panel that is just a page you pass like in any browser; the background page
   reader can't show it, so playing a saved release may then fail until you open
   it in Dig once.
-- **Previews only.** Playback uses the same 128 kbps previews as the website;
-  tracks the artist hasn't made streamable are skipped. Plays in CampAmp may not
+- **Streams, not downloads.** Playback uses the streams the website plays;
+  tracks the artist hasn't made streamable are skipped, with a message saying
+  so. If no track of a release plays, the message says Bandcamp's page gave
+  CampAmp no streams: open the release in Dig and press Play there to check. Plays in CampAmp may not
   count in an artist's Bandcamp play stats.
 - **Not affiliated with Bandcamp.** Before a public release, check the name and
   any artwork against Bandcamp's trademark guidelines.

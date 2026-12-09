@@ -123,12 +123,15 @@ async function until(fn, label, timeout = 15000) {
       assert.ok(fs.readFileSync(file, 'utf8').includes(savedUrl.split('/').pop()), `${fmt} export lists the saved release`);
     }
 
+    // A CampAmp playlist you'll have rebuilt on Bandcamp under the same name (see 11b).
+    const dc = await ui.evaluate(() => window.campamp.playlists.create('Dancing & Crying', 'playlist'));
+
     // 9. Link the fan page and sync the collection and wishlist.
     await ui.click('.nav-item:has-text("Collection")');
     await ui.fill('.link-account input', 'fan-user');
     await ui.click('.link-account button.primary');
     await until(async () => (await library()).sync.wishlist, 'collection and wishlist sync', 90000);
-    await until(async () => !(await ui.evaluate(() => window.campamp.account.syncState())).running, 'sync to finish', 20000);
+    await until(async () => !(await ui.evaluate(() => window.campamp.account.syncState())).running, 'sync to finish', 60000);
     let lib = await library();
     assert.equal(lib.account.username, 'fan-user');
     assert.equal(Object.keys(lib.collection).length, 22, 'every collection item loaded');
@@ -137,14 +140,47 @@ async function until(fn, label, timeout = 15000) {
     console.log('Synced', Object.keys(lib.collection).length, 'owned and', Object.keys(lib.wishlist).length, 'wishlisted');
     snap('05-synced-dig');
 
+    // 9b. Sync also brought in the playlists on your Bandcamp Playlists tab.
+    const fromBandcamp = (name) => lib.playlists.find((p) => p.bandcamp && p.name === name);
+    const late = fromBandcamp('Late Night Set');
+    assert.ok(late, 'Bandcamp playlist imported by Sync');
+    assert.equal(late.bandcamp.origin, 'imported');
+    assert.equal(late.kind, 'playlist', 'your own Bandcamp playlist holds music you own');
+    assert.equal(late.entries.length, 5);
+    assert.ok(late.entries.every((e) => lib.collection[e.releaseUrl]), 'each track points at what you bought');
+    const long = fromBandcamp('The Long One');
+    assert.equal(long.entries.length, 10);
+    assert.equal(long.bandcamp.complete, false, 'a long playlist read in part says so');
+    assert.equal(long.bandcamp.totalCount, 30);
+    const twins = lib.playlists.filter((p) => p.name === 'Dancing & Crying');
+    assert.equal(twins.length, 1, 'no twin made of a CampAmp playlist rebuilt on Bandcamp');
+    assert.equal(twins[0].id, dc);
+    assert.equal(twins[0].bandcamp.origin, 'copy', 'it is tied to its Bandcamp copy instead');
+    console.log('Imported Bandcamp playlists:', lib.playlists.filter((p) => p.bandcamp).map((p) => `${p.name} (${p.entries.length})`).join(', '));
+
+    // 9c. An imported playlist plays.
+    await ui.evaluate((id) => {
+      const button = [...document.querySelectorAll('.nav-item')].find((b) => b.textContent.includes('Late Night Set'));
+      button.click();
+    }, late.id);
+    await ui.waitForSelector('.playlist-header');
+    await ui.click('.playlist-info .header-actions .button.primary');
+    await until(async () => {
+      const time = await ui.locator('.scrubber .time').first().textContent();
+      return time !== '0:00' && time !== '--:--';
+    }, 'imported playlist playback', 30000);
+    console.log('Playing imported playlist:', await ui.locator('.player-text strong').textContent());
+
     // 10. A playlist from the collection; music you don't own is refused.
     await ui.click('.nav-item:has-text("Collection")');
     await ui.waitForSelector('.grid .tile');
+    await ui.waitForSelector('.intro-card');
+    snap('05b-collection');
     await ui.fill('.querybar .search-field input', 'type:album');
     await ui.click('.page-header button.primary');
     await ui.waitForSelector('.playlist-header');
     lib = await library();
-    const owned = lib.playlists.find((p) => p.kind === 'playlist');
+    const owned = lib.playlists.find((p) => p.kind === 'playlist' && !p.bandcamp);
     assert.ok(owned && owned.entries.length > 0, 'playlist made from the collection');
     assert.ok(owned.entries.every((e) => lib.collection[e.releaseUrl]), 'playlist holds only owned releases');
     const wishUrl = Object.keys(lib.wishlist)[0];
@@ -169,6 +205,50 @@ async function until(fn, label, timeout = 15000) {
     snap('09-buy');
     const html = await ui.evaluate((id) => window.campamp.playlists.export(id, 'html'), firstWish.id);
     assert.equal((fs.readFileSync(html, 'utf8').match(/Buy on Bandcamp/g) ?? []).length, 9, 'a buy link per wishlist item');
+
+    // 11b. Put a CampAmp playlist on Bandcamp: the checklist, then ticking it off.
+    // The fixture's "Dancing & Crying" on Bandcamp holds tracks 1 and 3 of the first album in the collection.
+    lib = await library();
+    const albumUrl = Object.keys(lib.collection).find((u) => /\/album\/[^/]*-0$/.test(u));
+    assert.ok(albumUrl);
+    await ui.evaluate((url) => window.campamp.browser.navigate(url), albumUrl);
+    await until(async () => (await library()).releases[albumUrl].tracks?.length, 'album tracks read');
+    await ui.evaluate(([id, url]) => window.campamp.playlists.addMany(id, [url]), [dc, albumUrl]);
+    const trackCount = (await library()).releases[albumUrl].tracks.length;
+    const openDc = async () => {
+      await ui.evaluate(() => {
+        const button = [...document.querySelectorAll('.nav-item')].find((b) => b.textContent.includes('Dancing & Crying'));
+        button.click();
+      });
+      await ui.waitForSelector('.playlist-header');
+    };
+    await openDc();
+    await ui.click('.header-actions .button:has-text("On Bandcamp")');
+    await ui.waitForSelector('.bc-panel .bc-row');
+    assert.equal(await ui.locator('.bc-panel .bc-row').count(), trackCount, 'a checklist row per track of the album');
+    assert.equal(await ui.locator('.bc-row.done').count(), 2, 'the two tracks on Bandcamp are ticked');
+    await ui.click('.bc-steps button:has-text("Copy the list")');
+    const copied = await app.evaluate(({ clipboard }) => clipboard.readText());
+    assert.match(copied, new RegExp(`^Dancing & Crying: ${trackCount - 2} still to add on Bandcamp \\(2 already there\\)`));
+    snap('10-checklist');
+
+    // Untied, it can be tied again from the Bandcamp page itself.
+    await ui.click('.bc-panel button:has-text("Untie")');
+    await until(async () => !(await library()).playlists.find((p) => p.id === dc).bandcamp, 'untied');
+    await ui.waitForSelector('.header-actions .button:has-text("Put on Bandcamp")');
+    await ui.waitForSelector('.bc-steps button:has-text("Open my Bandcamp playlists")');
+    await ui.click('.bc-steps button:has-text("Open my Bandcamp playlists")');
+    const tab = await until(() => panelPage(/\/fan-user\/playlists$/), 'Playlists tab in Dig');
+    await until(async () => (await tab.locator('.campamp-chip').count()) === 3, 'import chips on the Playlists tab');
+    await ui.waitForSelector('.now-viewing.listing:has-text("Bandcamp playlists here")');
+    snap('11-playlists-tab');
+    await tab.click('a:has-text("Dancing & Crying")');
+    await ui.waitForSelector('.nv-link select');
+    assert.equal(await ui.locator('.nv-link select').inputValue(), dc, 'the playlist with the same name is picked');
+    await ui.click('.nv-link button');
+    await ui.waitForSelector(`.now-viewing:has-text("2 of ${trackCount} tracks")`);
+    assert.equal((await library()).playlists.find((p) => p.id === dc).bandcamp.origin, 'copy');
+    snap('12-checked-off');
 
     // 12. History and queue render.
     // (Menu shortcuts are native and do not reach the page through Playwright, so click.)

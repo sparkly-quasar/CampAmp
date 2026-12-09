@@ -10,6 +10,7 @@ import { LOCAL_SCHEME, LocalLibrary } from './local.ts';
 import { Updater } from './updater.ts';
 import { extensionOf } from '../shared/local.ts';
 import { exportPlaylist, parseImport, toLibraryJson } from '../shared/export.ts';
+import { bandcampPlaylistUrl, playlistOwner, playlistsTabUrl, sanitizeBandcampPlaylist, sanitizePlaylistLinks } from '../shared/bcplaylist.ts';
 import {
   canonicalReleaseUrl,
   cleanUsername,
@@ -23,6 +24,7 @@ import {
 } from '../shared/sanitize.ts';
 import {
   DIG_PILE_ID,
+  type BandcampPlaylist,
   type ExportFormat,
   type CardStatus,
   type FanCard,
@@ -285,12 +287,73 @@ async function syncFanPage(tabs: FanTab[]): Promise<void> {
           : `${items.length} ${label}`
       );
     }
+    if (!stopped && tabs.includes('collection')) {
+      setSync({ running: true, tab: undefined, loaded: 0, expected: undefined });
+      const playlists = await syncBandcampPlaylists().catch(() => undefined);
+      if (playlists) summary.push(playlists);
+    }
   } finally {
     syncAbort = undefined;
     setSync({
       running: false,
       result: stopped ? `Sync stopped: ${summary.join(', ') || 'nothing loaded'}` : `Synced: ${summary.join(', ')}`
     });
+  }
+}
+
+// ---------- playlists on Bandcamp ----------
+
+function importBandcamp(bc: BandcampPlaylist): string {
+  const { playlist, created } = store.importBandcampPlaylist(bc);
+  // Bandcamp puts only the first part of a long playlist in the page; CampAmp doesn't ask it for more.
+  const part = bc.complete ? '' : ` (Bandcamp's page held the first ${bc.tracks.length} of ${bc.totalCount ?? 'its'} tracks)`;
+  if (playlist.bandcamp?.origin === 'copy') notice(`Checked "${playlist.name}" against Bandcamp${part}`);
+  else notice(`${created ? 'Imported' : 'Updated'} "${playlist.name}" from Bandcamp${part}`);
+  return playlist.id;
+}
+
+/** Read one Bandcamp playlist out of sight (one page, on your click) and import it. */
+async function importPlaylistFrom(url: string): Promise<string | undefined> {
+  if (lastReport?.bandcampPlaylist?.url === url) return importBandcamp(lastReport.bandcampPlaylist);
+  notice('Reading the playlist from Bandcamp…');
+  const bc = await reader?.readPlaylist(url);
+  if (!bc) {
+    notice("Couldn't read that playlist. Open it in Dig, then press Import there.");
+    return undefined;
+  }
+  return importBandcamp(bc);
+}
+
+let playlistSyncing = false;
+
+/**
+ * Reads your Playlists tab on Bandcamp, then each playlist on it, one page at a
+ * time out of sight: imports new ones, refreshes ones CampAmp already has.
+ */
+async function syncBandcampPlaylists(): Promise<string | undefined> {
+  const username = store.get().account?.username;
+  if (!username || !reader || playlistSyncing) return undefined;
+  playlistSyncing = true;
+  try {
+    const links = await reader.readPlaylistLinks(playlistsTabUrl(username, BANDCAMP_ORIGIN));
+    if (!links) return "Couldn't open your Playlists on Bandcamp";
+    // Your own playlists only: the tab can also show ones you follow.
+    const mine = links.filter((l) => playlistOwner(l.url) === username);
+    // Ones CampAmp already ties to something are read again even if the tab didn't list them.
+    const known = store.get().playlists.map((p) => p.bandcamp?.url).filter((u): u is string => !!u && playlistOwner(u) === username);
+    const urls = [...new Set([...mine.map((l) => l.url), ...known])].slice(0, 100);
+    let imported = 0;
+    let updated = 0;
+    for (const url of urls) {
+      const bc = await reader.readPlaylist(url);
+      if (!bc) continue;
+      if (store.importBandcampPlaylist(bc).created) imported++;
+      else updated++;
+    }
+    if (!urls.length) return 'no playlists on Bandcamp yet';
+    return [imported && `${imported} playlist${imported === 1 ? '' : 's'} imported`, updated && `${updated} updated`].filter(Boolean).join(', ') || undefined;
+  } finally {
+    playlistSyncing = false;
   }
 }
 
@@ -496,6 +559,28 @@ function registerUiHandlers(): void {
     await fs.writeFile(filePath, exportPlaylist(fmt, playlist, store.get().releases), 'utf8');
     return filePath;
   });
+  handle('bandcamp:import-current', () => {
+    const bc = lastReport?.bandcampPlaylist;
+    return bc ? importBandcamp(bc) : undefined;
+  });
+  handle('bandcamp:link-current', (id: unknown) => {
+    const bc = lastReport?.bandcampPlaylist;
+    if (typeof id !== 'string' || !bc || !store.linkBandcamp(id, bc)) return false;
+    notice(`Checking "${store.playlist(id)?.name}" against "${bc.title}" on Bandcamp`);
+    return true;
+  });
+  handle('bandcamp:unlink', (id: unknown) => {
+    if (typeof id === 'string') store.unlinkBandcamp(id);
+  });
+  handle('bandcamp:open-playlists', () => {
+    const username = store.get().account?.username;
+    panel?.navigate(username ? playlistsTabUrl(username, BANDCAMP_ORIGIN) : `${BANDCAMP_ORIGIN}/login`);
+    sendToUi('app:navigate', 'dig');
+  });
+  handle('bandcamp:sync-playlists', () => syncBandcampPlaylists());
+  handle('app:copy-text', (text: unknown) => {
+    if (typeof text === 'string' && text.length < 200000) clipboard.writeText(text);
+  });
   handle('playlist:choose', (kind: unknown) => choosePlaylist(kind === 'playlist' ? 'playlist' : 'wishlist'));
 
   handle('browser:navigate', (input: unknown) => {
@@ -528,10 +613,11 @@ function registerUiHandlers(): void {
     if (!clean) return undefined;
     const cached = pageCache.get(clean);
     if (cached && !force && Date.now() - cached.at < STREAM_TTL_MS) return cached.release;
-    const ok = await reader?.read(clean);
-    const fresh = pageCache.get(clean);
-    if (ok && fresh && fresh.at > (cached?.at ?? 0)) return fresh.release;
-    return undefined;
+    const fresh = await reader?.read(clean);
+    if (!fresh) return undefined;
+    // Bandcamp may have sent the reader to another canonical address: remember it under both.
+    if (fresh.url !== clean) pageCache.set(clean, { release: fresh, at: Date.now() });
+    return fresh;
   });
 
   handle('menu:release', (raw: unknown) => {
@@ -629,11 +715,18 @@ function registerPanelHandlers(): void {
     if (!source || event.senderFrame !== event.sender.mainFrame) return;
     const report = sanitizeReport(raw, sanitizeOptions);
     if (!report) return;
+    const extra = raw as Record<string, unknown>;
+    const bandcampPlaylist = sanitizeBandcampPlaylist(extra.bandcampPlaylist, report.url, sanitizeOptions);
+    if (bandcampPlaylist) report.bandcampPlaylist = bandcampPlaylist;
+    const playlistLinks = sanitizePlaylistLinks(extra.playlistLinks, sanitizeOptions);
+    if (playlistLinks.length) report.playlistLinks = playlistLinks;
     if (report.release) rememberPage(report.release);
     if (source === 'background') {
       reader?.reported(report);
       return;
     }
+    // Opening a Bandcamp playlist you tied to a CampAmp one ticks off its checklist.
+    if (bandcampPlaylist) store.noteBandcampPlaylist(bandcampPlaylist);
     lastReport = report;
     if (report.release && report.release.url !== lastSeenUrl) {
       lastSeenUrl = report.release.url;
@@ -645,6 +738,12 @@ function registerPanelHandlers(): void {
     }
     if (report.fan) handleFanPage(report.fan);
     sendToUi('browser:page', report);
+  });
+
+  ipcMain.on('campamp:import-playlist-link', (event, raw: unknown) => {
+    if (fromBandcamp(event) !== 'visible') return;
+    const url = bandcampPlaylistUrl(raw, sanitizeOptions);
+    if (url) void importPlaylistFrom(url);
   });
 
   ipcMain.on('campamp:sync-progress', (event, raw: unknown) => {
@@ -706,6 +805,11 @@ function buildAppMenu(): void {
         { type: 'separator' },
         { label: 'Sync Bandcamp Collection and Wishlist', click: () => void syncFanPage(['collection', 'wishlist']) },
         { label: 'Check Bandcamp for New Items', click: () => void quickSync() },
+        {
+          label: 'Import My Bandcamp Playlists',
+          click: () =>
+            void syncBandcampPlaylists().then((result) => result && notice(`Bandcamp playlists: ${result}`))
+        },
         { label: 'Run Setup Again…', click: () => sendToUi('app:navigate', 'welcome') },
         { type: 'separator' },
         { label: 'Check for Updates…', click: () => void updater.check(true) },

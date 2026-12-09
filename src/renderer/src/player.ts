@@ -92,7 +92,15 @@ function findTrack(release: Release, item: QueueItem): TrackInfo | undefined {
     if (byNum) return byNum;
   }
   const lower = item.title.toLowerCase();
-  return tracks.find((t) => t.title.toLowerCase() === lower) ?? (release.kind === 'track' ? tracks[0] : undefined);
+  const title = loose(item.title);
+  return (
+    tracks.find((t) => t.title.toLowerCase() === lower) ??
+    (item.trackUrl ? tracks.find((t) => t.url === item.trackUrl) : undefined) ??
+    tracks.find((t) => loose(t.title) === title) ??
+    // The artist retitled a track since it was saved: its position still holds.
+    (item.trackNum !== undefined ? tracks.find((t) => t.trackNum === item.trackNum) : undefined) ??
+    (release.kind === 'track' ? tracks[0] : undefined)
+  );
 }
 
 const loose = (text: string | undefined) => (text ?? '').toLowerCase().replace(/\s*[([][^)\]]*[)\]]/g, '').replace(/[^\p{L}\p{N}]+/gu, '');
@@ -116,6 +124,9 @@ class Player {
   /** Local files that wouldn't play (a codec Chromium lacks): Bandcamp's preview plays instead. */
   private badFiles = new Set<string>();
   private currentFile: string | undefined;
+  /** Playing Bandcamp's V0 stream (music you own), rather than the 128 kbps one. */
+  private currentHq = false;
+  private useLowQuality = false;
   state: PlayerState = {
     queue: [],
     index: -1,
@@ -214,6 +225,7 @@ class Player {
     let item = this.state.queue[index];
     if (!item) return;
     this.audio.pause();
+    this.currentHq = false;
     this.set({ index, loading: true, position: 0, duration: item.duration ?? 0, message: undefined });
 
     // Your own file first, when one is matched and playable.
@@ -273,11 +285,23 @@ class Player {
     }
 
     const track = findTrack(release, item);
-    if (!track?.streamUrl) {
-      this.set({ loading: false, message: `"${item.title}" has no preview on Bandcamp. Skipping.` });
+    if (!track) {
+      this.set({ loading: false, message: `Couldn't find "${item.title}" on the Bandcamp page for "${release.title}" any more. Skipping.` });
       return void this.skip();
     }
-    this.audio.src = track.streamUrl;
+    const src = this.useLowQuality ? track.streamUrl : (track.streamUrlHq ?? track.streamUrl);
+    if (!src) {
+      const anyStream = release.tracks?.some((t) => t.streamUrl || t.streamUrlHq);
+      this.set({
+        loading: false,
+        message: anyStream
+          ? `"${item.title}" isn't streamable on Bandcamp (the artist turned streaming off for it). Skipping.`
+          : `Bandcamp's page for "${release.title}" gave CampAmp no streams. Open it in Dig and press play there to check. Skipping.`
+      });
+      return void this.skip();
+    }
+    this.currentHq = src === track.streamUrlHq && src !== track.streamUrl;
+    this.audio.src = src;
     this.setMediaMetadata(item);
     try {
       await this.audio.play();
@@ -292,6 +316,13 @@ class Player {
       // The file wouldn't decode: play Bandcamp's preview of it instead.
       if (this.currentFile) this.badFiles.add(this.currentFile);
       await this.load(this.state.index);
+      return;
+    }
+    if (this.currentHq && !this.useLowQuality) {
+      // Bandcamp's higher-quality stream for owners wouldn't play here: use the standard one.
+      this.useLowQuality = true;
+      await this.load(this.state.index);
+      this.useLowQuality = false;
       return;
     }
     if (!this.retried) {

@@ -15,6 +15,8 @@ export interface TrackInfo {
    * Never persisted: Bandcamp's stream links expire.
    */
   streamUrl?: string;
+  /** For music you own, when signed in: Bandcamp's MP3 V0 stream. Never persisted either. */
+  streamUrlHq?: string;
 }
 
 /** A Bandcamp album or track page, identified by its canonical URL. */
@@ -61,6 +63,56 @@ export interface Playlist {
   entries: PlaylistEntry[];
   createdAt: number;
   updatedAt: number;
+  /** The playlist on Bandcamp this one is tied to, if any. */
+  bandcamp?: BandcampLink;
+}
+
+/** One track of a playlist on Bandcamp (bandcamp.com/<fan>/playlist/<slug>). */
+export interface BandcampPlaylistTrack {
+  title: string;
+  artist?: string;
+  /** The track's own page. */
+  url?: string;
+  albumUrl?: string;
+  albumTitle?: string;
+  artUrl?: string;
+  /** Seconds. */
+  duration?: number;
+}
+
+/** What the panel read from a playlist page on Bandcamp. */
+export interface BandcampPlaylist {
+  url: string;
+  title: string;
+  description?: string;
+  isPrivate?: boolean;
+  /** Bandcamp's count of tracks on it. */
+  totalCount?: number;
+  tracks: BandcampPlaylistTrack[];
+  /** Every track was on the page (Bandcamp loads long playlists in parts). */
+  complete: boolean;
+}
+
+/** A link to a playlist on Bandcamp, found on a page (your Playlists tab, say). */
+export interface BandcampPlaylistLink {
+  url: string;
+  title: string;
+}
+
+/**
+ * How a CampAmp playlist is tied to one on Bandcamp.
+ * 'imported': made from the Bandcamp playlist, and follows it when it's read again.
+ * 'copy': made in CampAmp and rebuilt on Bandcamp by hand; reading it ticks off the checklist.
+ */
+export interface BandcampLink {
+  url: string;
+  title: string;
+  origin: 'imported' | 'copy';
+  /** The Bandcamp playlist's tracks when it was last read. */
+  tracks: BandcampPlaylistTrack[];
+  complete: boolean;
+  totalCount?: number;
+  readAt: number;
 }
 
 export interface Settings {
@@ -75,6 +127,8 @@ export interface Settings {
   updateCheck?: boolean;
   /** A release the user chose to skip; it isn't offered again on launch. */
   skippedVersion?: string;
+  /** The "what you can do here" card on Collection was closed. */
+  hideCollectionIntro?: boolean;
 }
 
 /** A release in your Bandcamp collection or on your Bandcamp wishlist. */
@@ -157,6 +211,10 @@ export interface PageReport {
   release?: Release;
   cards: Card[];
   fan?: FanPage;
+  /** A playlist page on Bandcamp. */
+  bandcampPlaylist?: BandcampPlaylist;
+  /** Links to playlists on Bandcamp found on the page. */
+  playlistLinks?: BandcampPlaylistLink[];
   /** Username of the fan signed in to Bandcamp in the panel, when the page says. */
   signedInAs?: string;
 }

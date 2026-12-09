@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { FanTab, Playlist, PlaylistEntry, Release } from '../../../shared/types';
 import { playlistRows, priceTotals } from '../../../shared/export';
+import { checkedRows, checklistRows, checklistText } from '../../../shared/bcplaylist';
 import { DIG_PILE_ID } from '../../../shared/types';
 import { filterItems, sortItems, type SortKey } from '../../../shared/query';
 import { Icon } from '../components/Icon';
@@ -46,6 +47,56 @@ function LinkAccount() {
         Not sure of your username? Open Dig, sign in, and click your profile picture: CampAmp offers to link the page.
       </p>
     </div>
+  );
+}
+
+const queueOf = (releases: Release[]) =>
+  releases.flatMap((r) => entryItems({ id: '', releaseUrl: r.url, addedAt: 0 }, { [r.url]: r }));
+
+/** What the synced collection is for, until it's closed. */
+function CollectionIntro({ onTry }: { onTry: (query: string) => void }) {
+  const { library } = useApp();
+  const tags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const url of Object.keys(library.collection)) {
+      for (const tag of library.releases[url]?.tags ?? []) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([t]) => t);
+  }, [library.collection, library.releases]);
+  const example = tags[0] ? `tag:${tags[0].includes(' ') ? `"${tags[0]}"` : tags[0]}` : 'year:>2020';
+  return (
+    <section className="intro-card">
+      <button
+        className="icon-button small intro-close"
+        title="Got it, hide this"
+        onClick={() => void window.campamp.library.setSettings({ hideCollectionIntro: true })}
+      >
+        <Icon name="close" size={14} />
+      </button>
+      <h3>Everything you've bought on Bandcamp, in one place you can play and sort</h3>
+      <ol>
+        <li>
+          <strong>Listen to it.</strong> Press <em>Play all</em> or <em>Shuffle</em>, or double-click any release. Tracks you own
+          play in full, at the best quality Bandcamp streams to you, or from your own files once you point CampAmp at them in
+          <em> Local files</em>.
+        </li>
+        <li>
+          <strong>Find a mood.</strong> Type in the search bar to narrow it down, for example{' '}
+          <button className="link code" onClick={() => onTry(example)}>
+            {example}
+          </button>{' '}
+          or{' '}
+          <button className="link code" onClick={() => onTry('year:>2023')}>
+            year:&gt;2023
+          </button>
+          , or click a tag.
+        </li>
+        <li>
+          <strong>Make a set.</strong> Press <em>Make playlist</em> to turn what's showing into a playlist, then drag tracks
+          into order. Playlists can go to Bandcamp too: open one and choose <em>Put on Bandcamp</em>.
+        </li>
+      </ol>
+    </section>
   );
 }
 
@@ -119,12 +170,30 @@ export function FanView({ tab, initialQuery }: { tab: FanTab; initialQuery?: str
               <Icon name="reload" size={16} /> Sync
             </button>
           )}
+          {isCollection && (
+            <>
+              <button className="button" disabled={!shown.length} onClick={() => void player.playQueue(queueOf(shown))}>
+                <Icon name="play" size={16} /> Play {shown.length === releases.length ? 'all' : 'these'}
+              </button>
+              <button
+                className="button"
+                disabled={!shown.length}
+                onClick={() => {
+                  if (!player.state.shuffle) player.toggleShuffle();
+                  void player.playQueue(queueOf(shown), Math.floor(Math.random() * shown.length));
+                }}
+              >
+                <Icon name="shuffle" size={16} /> Shuffle
+              </button>
+            </>
+          )}
           <button className="button primary" disabled={!shown.length} onClick={() => void makeList()}>
             <Icon name={isCollection ? 'list' : 'cart'} size={16} />
             {isCollection ? 'Make playlist' : 'Make wishlist'} from {shown.length === releases.length ? 'all' : `these ${shown.length}`}
           </button>
         </div>
       </header>
+      {isCollection && !library.settings.hideCollectionIntro && releases.length > 0 && <CollectionIntro onTry={setQuery} />}
       <QueryBar
         query={query}
         onQuery={setQuery}
@@ -237,6 +306,150 @@ function entryDuration(entry: PlaylistEntry, releases: Record<string, Release>):
   return tracks?.reduce((sum, t) => sum + (t.duration ?? 0), 0) || undefined;
 }
 
+/** Putting a CampAmp playlist on Bandcamp: a checklist to follow in Bandcamp's app, ticked off as CampAmp reads the result. */
+function BandcampPanel({ playlist, onClose }: { playlist: Playlist; onClose(): void }) {
+  const { library, toast, openInDig } = useApp();
+  const link = playlist.bandcamp;
+  const rows = useMemo(() => checklistRows(playlist, library.releases), [playlist, library.releases]);
+  const done = useMemo(() => (link ? checkedRows(rows, link.tracks) : new Set<string>()), [rows, link]);
+  const unknownReleases = rows.filter((r) => r.wholeRelease).length;
+  const openOnBandcamp = () => link && openInDig(link.url);
+
+  if (link?.origin === 'imported') {
+    return (
+      <section className="bc-panel">
+        <header>
+          <div>
+            <h3>Made from "{link.title}" on Bandcamp</h3>
+            <p className="subtle">
+              {link.totalCount ?? link.tracks.length} tracks, read {timeAgo(link.readAt)}. It follows the Bandcamp playlist: Sync, or opening it
+              in Dig, brings changes made in the Bandcamp app over here.
+              {!link.complete && ` Bandcamp's page held only the first ${link.tracks.length}.`}
+            </p>
+          </div>
+          <button className="icon-button small" title="Close" onClick={onClose}>
+            <Icon name="close" size={14} />
+          </button>
+        </header>
+        <div className="bc-actions">
+          <button className="button primary" onClick={openOnBandcamp}>
+            <Icon name="external" size={16} /> Open on Bandcamp
+          </button>
+          <button
+            className="button"
+            onClick={() => {
+              void window.campamp.bandcamp.copyText(link.url);
+              toast('Copied the Bandcamp link');
+            }}
+          >
+            Copy link to share
+          </button>
+          <button className="link" onClick={() => void window.campamp.bandcamp.unlink(playlist.id)}>
+            Stop following it
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="bc-panel">
+      <header>
+        <div>
+          <h3>{link ? `On Bandcamp as "${link.title}": ${done.size} of ${rows.length} tracks there` : 'Put this playlist on Bandcamp'}</h3>
+          <p className="subtle">
+            Bandcamp only lets you build playlists in its phone app, so CampAmp gives you the list to follow and ticks off each track
+            once it sees it on Bandcamp. Bandcamp playlists hold single tracks, so whole releases are spelled out track by track.
+          </p>
+        </div>
+        <button className="icon-button small" title="Close" onClick={onClose}>
+          <Icon name="close" size={14} />
+        </button>
+      </header>
+      <ol className="bc-steps">
+        <li className={link ? 'done' : ''}>
+          In the Bandcamp app, open <em>Playlists</em>, tap <em>New playlist</em> and call it <strong>{playlist.name}</strong>.
+        </li>
+        <li className={link && done.size >= rows.length ? 'done' : ''}>
+          Add the tracks below: find each in your collection, tap <em>⋯</em>, then <em>Add to playlist</em>.{' '}
+          <button
+            className="link"
+            onClick={() => {
+              void window.campamp.bandcamp.copyText(checklistText(playlist.name, rows, done));
+              toast('Copied the list: paste it into a note or message to yourself');
+            }}
+          >
+            Copy the list
+          </button>{' '}
+          to have it on your phone.
+        </li>
+        <li className={link && done.size >= rows.length ? 'done' : ''}>
+          {link ? (
+            <>
+              Reload it in Dig to tick off what you've added since ({`read ${timeAgo(link.readAt)}`}).{' '}
+              <button className="link" onClick={openOnBandcamp}>
+                Open it in Dig
+              </button>
+            </>
+          ) : (
+            <>
+              Open it in Dig, and pick <strong>{playlist.name}</strong> in the bar above the page.{' '}
+              <button className="link" onClick={() => void window.campamp.bandcamp.openPlaylists()}>
+                Open my Bandcamp playlists
+              </button>
+            </>
+          )}
+        </li>
+        <li>
+          To share it, switch it to public at the top of its Bandcamp page, then send the link. Friends need a free Bandcamp account to
+          listen.
+          {link && (
+            <>
+              {' '}
+              <button
+                className="link"
+                onClick={() => {
+                  void window.campamp.bandcamp.copyText(link.url);
+                  toast('Copied the Bandcamp link');
+                }}
+              >
+                Copy its link
+              </button>
+            </>
+          )}
+        </li>
+      </ol>
+      {unknownReleases > 0 && (
+        <p className="subtle small">
+          CampAmp hasn't read the track list of {unknownReleases} release{unknownReleases === 1 ? '' : 's'} yet: play them once (or open them in
+          Dig) and their tracks are listed here.
+        </p>
+      )}
+      <div className="bc-list">
+        {rows.map((r, i) => (
+          <div key={r.key} className={`bc-row ${done.has(r.key) ? 'done' : ''}`}>
+            <span className="bc-tick">{done.has(r.key) ? '✓' : i + 1}</span>
+            <span className="cell-title">
+              <span className="bc-title">{r.wholeRelease ? `Every track of ${r.releaseTitle}` : r.title}</span>
+              <span>
+                {r.artist}
+                {!r.wholeRelease && r.releaseTitle !== r.title ? ` · from ${r.releaseTitle}` : ''}
+              </span>
+            </span>
+          </div>
+        ))}
+      </div>
+      {link && (
+        <p className="subtle small">
+          <button className="link" onClick={() => void window.campamp.bandcamp.unlink(playlist.id)}>
+            Untie from "{link.title}"
+          </button>
+        </p>
+      )}
+    </section>
+  );
+}
+
 export function PlaylistView({ id }: { id: string }) {
   const { library, matchContext, openInDig, toast, isOwned } = useApp();
   const playing = usePlayer();
@@ -245,6 +458,7 @@ export function PlaylistView({ id }: { id: string }) {
   const [renaming, setRenaming] = useState(false);
   const [dragId, setDragId] = useState<string>();
   const [dropIndex, setDropIndex] = useState<number>();
+  const [showBandcamp, setShowBandcamp] = useState(false);
 
   const rows = useMemo(() => {
     if (!playlist) return [];
@@ -318,6 +532,7 @@ export function PlaylistView({ id }: { id: string }) {
           )}
           <p className="subtle">
             {playlist.entries.length} items{total ? ` · ${formatTime(total)}` : ''}
+            {playlist.bandcamp && ` · on Bandcamp as "${playlist.bandcamp.title}"`}
             {isWishlist && toBuy.length > 0 && (
               <>
                 {' · '}
@@ -351,6 +566,16 @@ export function PlaylistView({ id }: { id: string }) {
             >
               <Icon name="download" size={16} /> Export
             </button>
+            {(!isWishlist || playlist.bandcamp) && (
+              <button
+                className={`button ${showBandcamp ? 'active' : ''}`}
+                disabled={!playlist.entries.length}
+                title="Make this playlist on Bandcamp too, to share it"
+                onClick={() => setShowBandcamp(!showBandcamp)}
+              >
+                <Icon name="upload" size={16} /> {playlist.bandcamp ? 'On Bandcamp' : 'Put on Bandcamp'}
+              </button>
+            )}
             <button className="button" onClick={() => setRenaming(true)}>
               Rename
             </button>
@@ -377,6 +602,7 @@ export function PlaylistView({ id }: { id: string }) {
           </div>
         </div>
       </header>
+      {showBandcamp && <BandcampPanel playlist={playlist} onClose={() => setShowBandcamp(false)} />}
       <QueryBar query={query} onQuery={setQuery} items={rows.map((r) => r.filterable)} placeholder="Filter this playlist" />
       {!playlist.entries.length ? (
         <Empty icon={isWishlist ? 'cart' : 'list'} title={isDigPile ? 'Your Dig Pile is empty' : isWishlist ? 'This wishlist is empty' : 'This playlist is empty'}>

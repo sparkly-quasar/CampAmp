@@ -68,6 +68,18 @@ export interface CampAmpApi {
     /** Native menu listing playlists or wishlists; resolves to the chosen id (or a new one). */
     choose(kind: PlaylistKind): Promise<string | undefined>;
   };
+  bandcamp: {
+    /** Import the Bandcamp playlist open in Dig (or update the CampAmp playlist made from it); resolves to its id. */
+    importCurrent(): Promise<string | undefined>;
+    /** Tie a CampAmp playlist to the Bandcamp playlist open in Dig, to tick it off. */
+    linkCurrent(playlistId: string): Promise<boolean>;
+    unlink(playlistId: string): Promise<void>;
+    /** Open your Playlists tab on Bandcamp in Dig. */
+    openPlaylists(): Promise<void>;
+    /** Read your Bandcamp playlists into CampAmp; resolves to a short summary. */
+    syncPlaylists(): Promise<string | undefined>;
+    copyText(text: string): Promise<void>;
+  };
   browser: {
     navigate(input: string): Promise<void>;
     /** Open Bandcamp's sign-in page in the panel. */

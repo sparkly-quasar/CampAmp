@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type {
+  BandcampPlaylist,
   FanCard,
   FanItem,
   FanTab,
@@ -17,6 +18,7 @@ import type {
 import { DIG_PILE_ID, isOwned } from '../shared/types.ts';
 import { cleanUsername, mergeRelease, releaseFromCard, sanitizeRelease } from '../shared/sanitize.ts';
 import type { ImportResult } from '../shared/export.ts';
+import { entriesFromBandcamp, linkFrom } from '../shared/bcplaylist.ts';
 
 const MAX_SEEN = 50000;
 
@@ -315,6 +317,97 @@ export class LibraryStore {
     return { added };
   }
 
+  // ---------- playlists on Bandcamp ----------
+
+  /** The CampAmp playlist tied to a Bandcamp playlist, if any. */
+  linkedTo(bandcampUrl: string): Playlist | undefined {
+    return this.library.playlists.find((p) => p.bandcamp?.url === bandcampUrl);
+  }
+
+  /**
+   * A Bandcamp playlist was read. Playlists tied to it note its tracks (ticking
+   * off a CampAmp playlist you rebuilt there); one imported from it follows it,
+   * once the whole playlist was read. Returns the tied playlist.
+   */
+  noteBandcampPlaylist(bc: BandcampPlaylist): Playlist | undefined {
+    const linked = this.linkedTo(bc.url);
+    if (!linked) return undefined;
+    linked.bandcamp = linkFrom(bc, linked.bandcamp!.origin);
+    if (linked.bandcamp.origin === 'imported' && bc.complete) this.fillFromBandcamp(linked, bc);
+    this.changed();
+    return linked;
+  }
+
+  /** Make a CampAmp playlist from a Bandcamp playlist, or bring the one made earlier up to date. */
+  importBandcampPlaylist(bc: BandcampPlaylist): { playlist: Playlist; created: boolean } {
+    const linked = this.linkedTo(bc.url);
+    if (linked) {
+      linked.bandcamp = linkFrom(bc, linked.bandcamp!.origin);
+      // A playlist you made in CampAmp keeps its own order; one made from Bandcamp's follows it.
+      if (linked.bandcamp.origin === 'imported') this.fillFromBandcamp(linked, bc);
+      this.changed();
+      return { playlist: linked, created: false };
+    }
+    // You rebuilt a CampAmp playlist on Bandcamp under the same name: tick that one off rather than making a twin.
+    const twin = this.library.playlists.find(
+      (p) => p.kind === 'playlist' && !p.bandcamp && p.name.trim().toLowerCase() === bc.title.trim().toLowerCase()
+    );
+    if (twin) {
+      this.linkBandcamp(twin.id, bc);
+      return { playlist: twin, created: false };
+    }
+    const now = Date.now();
+    const names = new Set(this.library.playlists.map((p) => p.name));
+    let name = bc.title.slice(0, 120);
+    for (let n = 2; names.has(name); n++) name = `${bc.title.slice(0, 110)} (${n})`;
+    const playlist: Playlist = {
+      id: randomUUID(),
+      kind: 'playlist',
+      name,
+      entries: [],
+      createdAt: now,
+      updatedAt: now,
+      bandcamp: linkFrom(bc, 'imported')
+    };
+    this.fillFromBandcamp(playlist, bc);
+    this.library.playlists.push(playlist);
+    this.changed();
+    return { playlist, created: true };
+  }
+
+  private fillFromBandcamp(playlist: Playlist, bc: BandcampPlaylist): void {
+    const now = Date.now();
+    const entries: PlaylistEntry[] = [];
+    for (const { release, track } of entriesFromBandcamp(bc, (url) => this.isOwned(url))) {
+      if (!this.library.releases[release.url]) this.library.releases[release.url] = release;
+      else if (!this.library.releases[release.url].artUrl && release.artUrl) this.library.releases[release.url].artUrl = release.artUrl;
+      entries.push({ id: randomUUID(), releaseUrl: release.url, track, addedAt: now });
+    }
+    playlist.entries = entries;
+    // Your own Bandcamp playlists only hold music you own; someone else's may not.
+    playlist.kind = entries.every((e) => this.isOwned(e.releaseUrl)) ? 'playlist' : 'wishlist';
+    playlist.updatedAt = now;
+    this.pruneReleases();
+  }
+
+  /** Tie a CampAmp playlist to the copy you built on Bandcamp, to tick it off. */
+  linkBandcamp(playlistId: string, bc: BandcampPlaylist): boolean {
+    const playlist = this.playlist(playlistId);
+    if (!playlist) return false;
+    for (const other of this.library.playlists) if (other.bandcamp?.url === bc.url && other !== playlist) delete other.bandcamp;
+    playlist.bandcamp = linkFrom(bc, 'copy');
+    playlist.updatedAt = Date.now();
+    this.changed();
+    return true;
+  }
+
+  unlinkBandcamp(playlistId: string): void {
+    const playlist = this.playlist(playlistId);
+    if (!playlist?.bandcamp) return;
+    delete playlist.bandcamp;
+    this.changed();
+  }
+
   removeEntries(playlistId: string, entryIds: string[]): void {
     const playlist = this.playlist(playlistId);
     if (!playlist) return;
@@ -374,6 +467,7 @@ export class LibraryStore {
     if (typeof settings.onboarded === 'boolean') next.onboarded = settings.onboarded;
     if (typeof settings.quickSync === 'boolean') next.quickSync = settings.quickSync;
     if (typeof settings.updateCheck === 'boolean') next.updateCheck = settings.updateCheck;
+    if (typeof settings.hideCollectionIntro === 'boolean') next.hideCollectionIntro = settings.hideCollectionIntro;
     if (typeof settings.skippedVersion === 'string' && settings.skippedVersion.length < 64) next.skippedVersion = settings.skippedVersion;
     this.library.settings = next;
     this.changed();

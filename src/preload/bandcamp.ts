@@ -27,7 +27,10 @@ function canonical(href: string | null | undefined): string | undefined {
   try {
     const url = new URL(href, location.href);
     if (!RELEASE_PATH.test(url.pathname)) return undefined;
-    return `${url.protocol}//${url.host.toLowerCase()}${url.pathname.replace(/\/+$/, '')}`;
+    // Bandcamp's page data sometimes still spells its own addresses with http://.
+    const local = /^(127\.0\.0\.1|localhost)$/.test(url.hostname);
+    const protocol = url.protocol === 'http:' && !local ? 'https:' : url.protocol;
+    return `${protocol}//${url.host.toLowerCase()}${url.pathname.replace(/\/+$/, '')}`;
   } catch {
     return undefined;
   }
@@ -79,6 +82,18 @@ function imgSrc(img: HTMLImageElement | null | undefined): string | undefined {
 
 // ---------- the release page the user is on ----------
 
+/** A stream link as an absolute https URL: older pages write them protocol-relative or with http. */
+function streamLink(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw) return undefined;
+  try {
+    const url = new URL(raw, location.href);
+    if (url.protocol === 'http:' && !/^(127\.0\.0\.1|localhost)$/.test(url.hostname)) url.protocol = 'https:';
+    return url.href;
+  } catch {
+    return undefined;
+  }
+}
+
 function readRelease(): Record<string, unknown> | undefined {
   const tralbum = jsonAttr('[data-tralbum]', 'data-tralbum');
   const ld = ldJson().find((d) => d && /MusicAlbum|MusicRecording/.test(String(d['@type'])));
@@ -111,7 +126,9 @@ function readRelease(): Record<string, unknown> | undefined {
         trackNum: t?.track_num ?? undefined,
         duration: t?.duration ?? undefined,
         url: t?.title_link ? canonical(t.title_link) : tralbum?.item_type === 'track' ? url : undefined,
-        streamUrl: t?.file?.['mp3-128'] ?? undefined
+        streamUrl: streamLink(t?.file?.['mp3-128']),
+        // Only there for music you own, when signed in: a better-quality stream of it.
+        streamUrlHq: streamLink(t?.file?.['mp3-v0'])
       }))
     : undefined;
 
@@ -317,6 +334,113 @@ function readFanPage(): FanOut | undefined {
   return { tab, ownPage, expected, items: [...byUrl.values()] };
 }
 
+// ---------- playlists on Bandcamp ----------
+
+const PLAYLIST_PATH = /^\/([a-z0-9][a-z0-9_-]*)\/playlist\/([a-z0-9][a-z0-9_-]*)\/?$/i;
+
+function isBandcampHost(): boolean {
+  return location.hostname === 'bandcamp.com' || /^(127\.0\.0\.1|localhost)$/.test(location.hostname);
+}
+
+function artFromId(id: unknown): string | undefined {
+  const n = Number(id);
+  return Number.isInteger(n) && n > 0 ? `https://f4.bcbits.com/img/a${String(n).padStart(10, '0')}_7.jpg` : undefined;
+}
+
+/** The playlist page's own data: `#PlaylistPage[data-blob]` → appData.tracklist. */
+function playlistBlob(): any {
+  const named = jsonAttr('#PlaylistPage', 'data-blob');
+  if (named?.appData?.tracklist) return named.appData;
+  for (const el of document.querySelectorAll('[data-blob]')) {
+    try {
+      const data = JSON.parse(el.getAttribute('data-blob') ?? '');
+      if (data?.appData?.tracklist) return data.appData;
+    } catch {
+      /* not this one */
+    }
+  }
+  return undefined;
+}
+
+function readBandcampPlaylist(): Record<string, unknown> | undefined {
+  if (!isBandcampHost() || !PLAYLIST_PATH.test(location.pathname)) return undefined;
+  const app = playlistBlob();
+  const list = app?.tracklist;
+  if (!list) return undefined;
+  const tracks = (Array.isArray(list.tracks) ? list.tracks : []).map((t: any) => ({
+    title: t?.title,
+    artist: t?.artistName ?? t?.artist ?? t?.band_name,
+    url: canonical(t?.url ?? t?.title_link),
+    albumUrl: canonical(t?.album?.url),
+    albumTitle: t?.album?.title,
+    artUrl: artFromId(t?.album?.artId ?? t?.artId),
+    duration: typeof t?.duration === 'number' ? t.duration : undefined
+  }));
+  const total = Number(list.tracksSummary?.totalCount);
+  return {
+    url: `${location.origin}${location.pathname.replace(/\/+$/, '')}`,
+    title: list.title ?? app.title ?? text(document.querySelector('h1, h2')),
+    description: list.description,
+    isPrivate: typeof app.isPrivate === 'boolean' ? app.isPrivate : undefined,
+    totalCount: Number.isFinite(total) ? total : undefined,
+    tracks,
+    // The page's data holds the first part of a long playlist; the rest loads as you scroll.
+    complete: !list.nextCursor
+  };
+}
+
+/** Links to playlists on Bandcamp on this page, such as your Playlists tab. */
+function playlistLinks(): Array<{ url: string; title: string; anchor: HTMLAnchorElement }> {
+  if (!isBandcampHost()) return [];
+  const byUrl = new Map<string, { url: string; title: string; anchor: HTMLAnchorElement }>();
+  for (const a of document.querySelectorAll<HTMLAnchorElement>('a[href*="/playlist/"]')) {
+    if (a.closest('.campamp-chip')) continue;
+    let url: URL;
+    try {
+      url = new URL(a.href, location.href);
+    } catch {
+      continue;
+    }
+    if (url.origin !== location.origin || !PLAYLIST_PATH.test(url.pathname)) continue;
+    const clean = `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+    if (clean === `${location.origin}${location.pathname.replace(/\/+$/, '')}`) continue;
+    const title = text(a) ?? a.querySelector('img')?.getAttribute('alt') ?? undefined;
+    const existing = byUrl.get(clean);
+    // Prefer the link with words in it (the title) over the cover image's.
+    if (!existing || (!existing.title && title)) byUrl.set(clean, { url: clean, title: title ?? '', anchor: a });
+  }
+  return [...byUrl.values()];
+}
+
+const playlistChips = new Map<string, HTMLElement>();
+
+function decoratePlaylistLinks(links: ReturnType<typeof playlistLinks>): void {
+  for (const link of links) {
+    const existing = playlistChips.get(link.url);
+    if (existing?.isConnected) continue;
+    const host = document.createElement('span');
+    host.className = 'campamp-chip';
+    const root = host.attachShadow({ mode: 'closed' });
+    host.addEventListener('click', (event) => event.stopPropagation());
+    const style = document.createElement('style');
+    style.textContent = CHIP_CSS;
+    const row = document.createElement('div');
+    row.className = 'row';
+    const button = document.createElement('button');
+    button.textContent = '\u2193 CampAmp';
+    button.title = 'Bring this Bandcamp playlist into CampAmp';
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.isTrusted) ipcRenderer.send('campamp:import-playlist-link', link.url);
+    });
+    row.append(button);
+    root.replaceChildren(style, row);
+    (link.anchor.parentElement ?? link.anchor).append(host);
+    playlistChips.set(link.url, host);
+  }
+}
+
 // ---------- loading every item, when you press Sync ----------
 
 let syncing: { timer: ReturnType<typeof setInterval>; stable: number; last: number } | undefined;
@@ -468,12 +592,17 @@ function report(force = false): void {
   const fan = readFanPage();
   ownFanPage = !!fan?.ownPage;
   decorate(found);
+  const bandcampPlaylist = readBandcampPlaylist();
+  const links = playlistLinks();
+  decoratePlaylistLinks(links);
   const payload = {
     url: location.href,
     title: document.title,
     release,
     cards: found.map((f) => f.card),
     fan,
+    bandcampPlaylist,
+    playlistLinks: links.map(({ url, title }) => ({ url, title })),
     signedInAs: signedInAs(fan)
   };
   const signature = JSON.stringify([
@@ -482,6 +611,8 @@ function report(force = false): void {
     payload.cards.length,
     (release?.tracks as unknown[])?.length,
     fan?.items.length,
+    (bandcampPlaylist?.tracks as unknown[])?.length,
+    links.length,
     payload.signedInAs
   ]);
   if (force || signature !== lastSignature) {

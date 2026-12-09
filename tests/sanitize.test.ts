@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canonicalReleaseUrl, cleanDate, cleanUsername, fanPageFromUrl, isBcbitsUrl, mergeRelease, sanitizeFanPage, sanitizeReport, sanitizeRelease } from '../src/shared/sanitize.ts';
+import { canonicalReleaseUrl, cleanDate, cleanUsername, fanPageFromUrl, isBcbitsUrl, isStreamUrl, mergeRelease, sanitizeFanPage, sanitizeReport, sanitizeRelease } from '../src/shared/sanitize.ts';
 
 test('canonical release URLs', () => {
   assert.equal(canonicalReleaseUrl('https://Artist.Bandcamp.com/album/night-drive/?from=search#x'), 'https://artist.bandcamp.com/album/night-drive');
@@ -17,6 +17,21 @@ test('only Bandcamp CDN media', () => {
   assert.ok(!isBcbitsUrl('https://evil.com/bcbits.com/x.jpg'));
   assert.ok(!isBcbitsUrl('https://bcbits.com.evil.com/x.jpg'));
   assert.ok(!isBcbitsUrl('http://f4.bcbits.com/img/a1.jpg'));
+});
+
+test('stream links: the CDN, or Bandcamp\'s own redirect to it', () => {
+  assert.ok(isStreamUrl('https://t4.bcbits.com/stream/abc/mp3-128/1?p=0&ts=1&t=x'));
+  assert.ok(isStreamUrl('https://bandcamp.com/stream_redirect?enc=mp3-128&track_id=1&ts=1&t=x'));
+  assert.ok(isStreamUrl('https://artist.bandcamp.com/stream_redirect?enc=mp3-128&track_id=1'));
+  assert.ok(!isStreamUrl('http://bandcamp.com/stream_redirect?enc=mp3-128'));
+  assert.ok(!isStreamUrl('https://bandcamp.com/album/x'));
+  assert.ok(!isStreamUrl('https://bandcamp.com.evil.com/stream_redirect'));
+  const r = sanitizeRelease({
+    url: 'https://a.bandcamp.com/album/x',
+    title: 'X',
+    tracks: [{ title: 'One', streamUrl: 'https://bandcamp.com/stream_redirect?enc=mp3-128&track_id=1&ts=1&t=x' }]
+  })!;
+  assert.ok(r.tracks![0].streamUrl, 'a redirect link survives sanitizing, so the track can play');
 });
 
 test('dates', () => {

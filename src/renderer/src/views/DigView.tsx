@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BrowserState, Card, PageReport } from '../../../shared/types';
+import { checkedRows, checklistRows } from '../../../shared/bcplaylist';
 import { filterItems, sortItems, type SortKey } from '../../../shared/query';
 import { Icon } from '../components/Icon';
 import { Art, QueryBar, formatPrice, formatTime, reportSave, useApp, year } from '../components/common';
@@ -174,10 +175,118 @@ function FanBar({ report }: { report: PageReport }) {
   );
 }
 
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** On a playlist page on Bandcamp: import it, or tick off the CampAmp playlist you rebuilt there. */
+function BandcampPlaylistBar({ report }: { report: PageReport }) {
+  const { library, go } = useApp();
+  const bc = report.bandcampPlaylist!;
+  const linked = library.playlists.find((p) => p.bandcamp?.url === bc.url);
+  const candidates = library.playlists.filter((p) => p.kind === 'playlist' && !p.bandcamp);
+  const [choice, setChoice] = useState(() => candidates.find((p) => sameName(p.name, bc.title))?.id ?? '');
+  const count = `${bc.totalCount ?? bc.tracks.length} track${(bc.totalCount ?? bc.tracks.length) === 1 ? '' : 's'}`;
+  const visibility = bc.isPrivate === undefined ? '' : bc.isPrivate ? ' · private' : ' · public';
+
+  if (linked?.bandcamp?.origin === 'copy') {
+    const rows = checklistRows(linked, library.releases);
+    const done = checkedRows(rows, linked.bandcamp.tracks).size;
+    return (
+      <div className="now-viewing fan">
+        <Icon name="list" size={20} />
+        <div className="nv-text">
+          <strong>
+            {done} of {rows.length} tracks from "{linked.name}" are on this Bandcamp playlist
+          </strong>
+          <span className="subtle">
+            {done >= rows.length
+              ? `All there.${bc.isPrivate ? ' It is private: switch it to public at the top of this page to share its link.' : ' Share this page\'s link.'}`
+              : 'Add the rest in the Bandcamp app, then reload this page to tick them off.'}
+          </span>
+        </div>
+        <button className="button primary" onClick={() => go({ name: 'playlist', id: linked.id })}>
+          Open checklist
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="now-viewing fan">
+      <Icon name="list" size={20} />
+      <div className="nv-text">
+        <strong>
+          Bandcamp playlist: {bc.title}
+        </strong>
+        <span className="subtle">
+          {count}
+          {visibility}
+          {linked ? ` · in CampAmp as "${linked.name}"` : ''}
+          {!bc.complete && ` · this page holds the first ${bc.tracks.length}`}
+        </span>
+      </div>
+      {!linked && candidates.length > 0 && (
+        <div className="nv-link" title="You rebuilt a CampAmp playlist here: tie them together to tick it off">
+          <select value={choice} onChange={(e) => setChoice(e.target.value)}>
+            <option value="">Check off a CampAmp playlist…</option>
+            {candidates.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <button className="button" disabled={!choice} onClick={() => void window.campamp.bandcamp.linkCurrent(choice)}>
+            Check off
+          </button>
+        </div>
+      )}
+      {linked ? (
+        <>
+          <button className="button" onClick={() => void window.campamp.bandcamp.importCurrent()}>
+            <Icon name="reload" size={16} /> Update
+          </button>
+          <button className="button primary" onClick={() => go({ name: 'playlist', id: linked.id })}>
+            Open in CampAmp
+          </button>
+        </>
+      ) : (
+        <button
+          className="button primary"
+          onClick={async () => {
+            const id = await window.campamp.bandcamp.importCurrent();
+            if (id) go({ name: 'playlist', id });
+          }}
+        >
+          <Icon name="download" size={16} /> Import to CampAmp
+        </button>
+      )}
+    </div>
+  );
+}
+
 function NowViewing({ report }: { report?: PageReport }) {
   const { savedUrls, toast, isOwned, library } = useApp();
   const release = report?.release;
   if (report?.fan) return <FanBar report={report} />;
+  if (report?.bandcampPlaylist) return <BandcampPlaylistBar key={report.bandcampPlaylist.url} report={report} />;
+  if (!release && report?.playlistLinks?.length) {
+    const n = report.playlistLinks.length;
+    return (
+      <div className="now-viewing listing">
+        <Icon name="list" size={18} />
+        <span>
+          {n} Bandcamp playlist{n === 1 ? '' : 's'} here. Press ↓ CampAmp on one to bring it in, or bring in all of yours at once.
+        </span>
+        <button
+          className="button"
+          onClick={async () => {
+            const result = await window.campamp.bandcamp.syncPlaylists();
+            if (result) toast(`Bandcamp playlists: ${result}`);
+          }}
+        >
+          Import all mine
+        </button>
+      </div>
+    );
+  }
   if (!release) {
     const count = report?.cards.length ?? 0;
     return (

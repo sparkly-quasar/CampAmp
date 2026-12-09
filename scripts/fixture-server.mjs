@@ -215,6 +215,71 @@ function fanPage(username, tab, own, signedIn) {
 </script>`);
 }
 
+// Playlists on a fan's Playlists tab, like Bandcamp's: tracks you own, read from
+// #PlaylistPage[data-blob] → appData.tracklist. A long one holds only its first
+// part in the page (nextCursor set), as Bandcamp's do.
+function playlistTracks(list) {
+  return list.map(([rel, n]) => {
+    const t = rel.tracks[n];
+    const fromAlbum = rel.kind === 'album';
+    return {
+      id: rel.i * 100 + n,
+      title: t.title,
+      artistName: rel.artist,
+      url: `${ORIGIN}${fromAlbum ? `/track/${rel.slug}-t${n + 1}` : pathOf(rel)}`,
+      album: fromAlbum ? { id: rel.i, title: rel.title, url: `${ORIGIN}${pathOf(rel)}`, artId: 1000 + rel.i } : null,
+      artId: 1000 + rel.i,
+      duration: t.duration,
+      streamUrl: `${ORIGIN}/stream/${rel.i}-${n}.wav`
+    };
+  });
+}
+
+const owned = FAN.collection;
+const PLAYLISTS = {
+  'late-night-set': { title: 'Late Night Set', isPrivate: false, tracks: playlistTracks([[owned[1], 0], [owned[4], 0], [owned[2], 1], [owned[9], 0], [owned[3], 0]]) },
+  'dancing-crying': { title: 'Dancing & Crying', isPrivate: true, tracks: playlistTracks([[owned[0], 0], [owned[0], 2]]) },
+  'long-one': {
+    title: 'The Long One',
+    isPrivate: false,
+    total: 30,
+    tracks: playlistTracks(owned.filter((r) => r.kind === 'album').flatMap((r) => r.tracks.map((_, n) => [r, n])).slice(0, 10))
+  }
+};
+
+function playlistPage(username, slug) {
+  const p = PLAYLISTS[slug];
+  const total = p.total ?? p.tracks.length;
+  const blob = {
+    appData: {
+      playlistId: Object.keys(PLAYLISTS).indexOf(slug) + 1,
+      title: p.title,
+      isPrivate: p.isPrivate,
+      tracklist: {
+        itemType: 'playlist',
+        title: p.title,
+        description: 'Made in the fixture app',
+        tracksSummary: { totalCount: total },
+        nextCursor: total > p.tracks.length ? 'cursor-1' : null,
+        tracks: p.tracks
+      }
+    }
+  };
+  return page(`${p.title} | ${username} (fixture)`, `
+<div id="PlaylistPage" data-blob="${esc(JSON.stringify(blob))}"></div>
+<h1>${esc(p.title)}</h1><p>${p.isPrivate ? 'Private' : 'Public'} playlist by <a href="/${username}">${username}</a></p>
+<ol>${p.tracks.map((t) => `<li><a href="${t.url}?from=playlist">${esc(t.title)}</a> by ${esc(t.artistName)}</li>`).join('')}</ol>`);
+}
+
+/** The Playlists tab: Bandcamp fills the list in after the page loads. */
+function playlistsTab(username) {
+  const items = Object.entries(PLAYLISTS)
+    .map(([slug, p]) => `<li class="playlist-item"><a href="/${username}/playlist/${slug}"><span class="title">${esc(p.title)}</span></a> ${p.tracks.length} tracks</li>`)
+    .join('');
+  return page(`${username}'s playlists (fixture)`, `<h1>${username}: playlists</h1><ul id="playlists"></ul>
+<script>setTimeout(() => { document.getElementById('playlists').innerHTML = ${JSON.stringify(items)}; }, 400);</script>`);
+}
+
 function art(i) {
   const r = rng(i * 13 + 1);
   const h = Math.floor(r() * 360);
@@ -273,6 +338,8 @@ http
     if ((m = /^\/(fan-user|other-fan)(\/wishlist)?\/?$/.exec(url.pathname))) {
       return send(200, 'text/html; charset=utf-8', fanPage(m[1], m[2] ? 'wishlist' : 'collection', m[1] === 'fan-user', signedIn));
     }
+    if ((m = /^\/(fan-user)\/playlists\/?$/.exec(url.pathname))) return html(playlistsTab(m[1]));
+    if ((m = /^\/(fan-user)\/playlist\/([\w-]+)\/?$/.exec(url.pathname)) && PLAYLISTS[m[2]]) return html(playlistPage(m[1], m[2]));
     if ((m = /^\/art\/(\d+)\.svg$/.exec(url.pathname))) return send(200, 'image/svg+xml', art(Number(m[1])));
     if ((m = /^\/stream\/(\d+-\d+)\.wav$/.exec(url.pathname))) return send(200, 'audio/wav', tone(m[1]));
     if ((m = /^\/(album|track)\/([\w-]+)$/.exec(url.pathname.replace(/\/$/, '')))) {

@@ -60,6 +60,19 @@ export function isBcbitsUrl(raw: unknown, options?: SanitizeOptions): raw is str
   return url.protocol === 'https:' && (url.hostname === 'bcbits.com' || url.hostname.endsWith('.bcbits.com'));
 }
 
+/**
+ * A preview stream link from a release page: either straight on Bandcamp's CDN,
+ * or Bandcamp's own redirect to it (`bandcamp.com/stream_redirect?...`), which
+ * is how current pages spell them.
+ */
+export function isStreamUrl(raw: unknown, options?: SanitizeOptions): raw is string {
+  if (isBcbitsUrl(raw, options)) return true;
+  const url = parseUrl(raw);
+  if (!url || url.protocol !== 'https:') return false;
+  const bandcamp = url.hostname === 'bandcamp.com' || url.hostname.endsWith('.bandcamp.com');
+  return bandcamp && url.pathname === '/stream_redirect';
+}
+
 /** A URL that is safe to open in the Bandcamp panel or a browser. */
 export function isWebUrl(raw: unknown): raw is string {
   const url = parseUrl(raw);
@@ -107,7 +120,8 @@ function cleanTrack(input: unknown, options?: SanitizeOptions): TrackInfo | unde
   if (duration !== undefined) track.duration = duration;
   const url = canonicalReleaseUrl(t.url, undefined, options);
   if (url) track.url = url;
-  if (isBcbitsUrl(t.streamUrl, options)) track.streamUrl = t.streamUrl;
+  if (isStreamUrl(t.streamUrl, options)) track.streamUrl = t.streamUrl;
+  if (isStreamUrl(t.streamUrlHq, options)) track.streamUrlHq = t.streamUrlHq;
   return track;
 }
 
@@ -291,5 +305,5 @@ function definedFields<T extends object>(obj: T): Partial<T> {
 
 export function stripStreams(release: Release): Release {
   if (!release.tracks) return release;
-  return { ...release, tracks: release.tracks.map(({ streamUrl: _drop, ...rest }) => rest) };
+  return { ...release, tracks: release.tracks.map(({ streamUrl: _drop, streamUrlHq: _dropHq, ...rest }) => rest) };
 }

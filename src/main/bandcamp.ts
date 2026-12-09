@@ -3,7 +3,7 @@
 // checkout all happen here, on Bandcamp's own pages.
 
 import { BrowserWindow, Menu, WebContentsView, clipboard, session, shell, type WebContents } from 'electron';
-import type { BrowserState, FanPage, FanTab, PageReport, Rect } from '../shared/types.ts';
+import type { BandcampPlaylist, BandcampPlaylistLink, BrowserState, FanPage, FanTab, PageReport, Rect, Release } from '../shared/types.ts';
 import { canonicalReleaseUrl } from '../shared/sanitize.ts';
 
 export const BANDCAMP_PARTITION = 'persist:bandcamp';
@@ -207,9 +207,13 @@ export class BackgroundReader {
     this.waiting?.(report);
   }
 
-  /** Load a release page; resolves once its release was reported, or false after the timeout. */
-  async read(url: string, timeoutMs = 25000): Promise<boolean> {
-    return !!(await this.load(url, (report) => !!report.release, timeoutMs));
+  /**
+   * Load a release page; resolves to the release it reported, or undefined after
+   * the timeout. Its URL can differ from the one asked for: Bandcamp redirects
+   * some addresses (custom domains, renamed releases) to another canonical URL.
+   */
+  async read(url: string, timeoutMs = 25000): Promise<Release | undefined> {
+    return (await this.load(url, (report) => !!report.release, timeoutMs))?.release;
   }
 
   /** Load one tab of a fan page; resolves to what its first page lists, or undefined after the timeout. */
@@ -223,17 +227,39 @@ export class BackgroundReader {
     return report?.fan;
   }
 
-  private load(url: string, accept: (report: PageReport) => boolean, timeoutMs: number): Promise<PageReport | undefined> {
+  /** Load a playlist page on Bandcamp; resolves to its tracks, or undefined after the timeout. */
+  async readPlaylist(url: string, timeoutMs = 25000): Promise<BandcampPlaylist | undefined> {
+    return (await this.load(url, (r) => !!r.bandcampPlaylist, timeoutMs))?.bandcampPlaylist;
+  }
+
+  /**
+   * Load a page that lists playlists (your Playlists tab); resolves to the links
+   * on it. Bandcamp fills that list in after the page loads, so this waits for
+   * links, and gives what it has (maybe none) after the timeout.
+   */
+  async readPlaylistLinks(url: string, timeoutMs = 15000): Promise<BandcampPlaylistLink[] | undefined> {
+    const report = await this.load(url, (r) => !!r.playlistLinks?.length, timeoutMs, true);
+    return report ? (report.playlistLinks ?? []) : undefined;
+  }
+
+  private load(
+    url: string,
+    accept: (report: PageReport) => boolean,
+    timeoutMs: number,
+    lastOnTimeout = false
+  ): Promise<PageReport | undefined> {
     const run = async () => {
       const window = this.ensureWindow();
+      let last: PageReport | undefined;
       const done = new Promise<PageReport | undefined>((resolve) => {
-        const timer = setTimeout(() => finish(undefined), timeoutMs);
+        const timer = setTimeout(() => finish(lastOnTimeout ? last : undefined), timeoutMs);
         const finish = (report: PageReport | undefined) => {
           clearTimeout(timer);
           this.waiting = undefined;
           resolve(report);
         };
         this.waiting = (report) => {
+          if (report && !report.url.startsWith('about:')) last = report;
           if (report && accept(report)) finish(report);
         };
       });

@@ -50,6 +50,14 @@ const api: CampAmpApi = {
     export: (id, format) => ipcRenderer.invoke('playlist:export', id, format),
     choose: (kind) => ipcRenderer.invoke('playlist:choose', kind)
   },
+  bandcamp: {
+    importCurrent: () => ipcRenderer.invoke('bandcamp:import-current'),
+    linkCurrent: (id) => ipcRenderer.invoke('bandcamp:link-current', id),
+    unlink: (id) => ipcRenderer.invoke('bandcamp:unlink', id),
+    openPlaylists: () => ipcRenderer.invoke('bandcamp:open-playlists'),
+    syncPlaylists: () => ipcRenderer.invoke('bandcamp:sync-playlists'),
+    copyText: (text) => ipcRenderer.invoke('app:copy-text', text)
+  },
   browser: {
     navigate: (input) => ipcRenderer.invoke('browser:navigate', input),
     signIn: () => ipcRenderer.invoke('browser:sign-in'),

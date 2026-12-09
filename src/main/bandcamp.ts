@@ -277,3 +277,67 @@ export class BackgroundReader {
     if (this.window && !this.window.isDestroyed()) this.window.destroy();
   }
 }
+
+/**
+ * Reads the JSON answers a Bandcamp page's own scripts get (say, the next part
+ * of a list as you scroll), the way the browser's developer tools show them.
+ * CampAmp sends nothing itself. Returns a function that stops watching.
+ */
+export function watchPageAnswers(
+  contents: WebContents,
+  isWanted: (url: string) => boolean,
+  onJson: (json: unknown, url: string) => void
+): () => void {
+  const dbg = contents.debugger;
+  let attached = false;
+  const pending = new Map<string, string>();
+  const onMessage = (_event: Electron.Event, method: string, params: any) => {
+    if (method === 'Network.responseReceived') {
+      const url = params?.response?.url;
+      if (typeof url === 'string' && isWanted(url)) pending.set(params.requestId, url);
+      return;
+    }
+    if (method !== 'Network.loadingFinished') return;
+    const url = pending.get(params?.requestId);
+    if (!url) return;
+    pending.delete(params.requestId);
+    dbg
+      .sendCommand('Network.getResponseBody', { requestId: params.requestId })
+      .then(({ body, base64Encoded }: { body: string; base64Encoded: boolean }) => {
+        if (typeof body !== 'string' || body.length > 8_000_000) return;
+        onJson(JSON.parse(base64Encoded ? Buffer.from(body, 'base64').toString('utf8') : body), url);
+      })
+      .catch(() => undefined);
+  };
+  try {
+    if (!dbg.isAttached()) {
+      dbg.attach('1.3');
+      attached = true;
+    }
+    dbg.on('message', onMessage);
+    void dbg.sendCommand('Network.enable').catch(() => undefined);
+  } catch {
+    // DevTools may be open on the panel; what the page shows still gets read.
+  }
+  return () => {
+    dbg.removeListener('message', onMessage);
+    if (attached && dbg.isAttached()) {
+      try {
+        dbg.detach();
+      } catch {
+        /* already gone */
+      }
+    }
+  };
+}
+
+/** A JSON answer from Bandcamp itself (or the local test pages) to one of its own API paths. */
+export function isBandcampApi(raw: string, pattern: RegExp, devOrigin?: string): boolean {
+  try {
+    const url = new URL(raw);
+    const bandcamp = (url.protocol === 'https:' && url.hostname === 'bandcamp.com') || (!!devOrigin && url.origin === devOrigin);
+    return bandcamp && url.pathname.startsWith('/api/') && pattern.test(url.pathname);
+  } catch {
+    return false;
+  }
+}

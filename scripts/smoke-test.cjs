@@ -149,9 +149,14 @@ async function until(fn, label, timeout = 15000) {
     assert.equal(late.entries.length, 5);
     assert.ok(late.entries.every((e) => lib.collection[e.releaseUrl]), 'each track points at what you bought');
     const long = fromBandcamp('The Long One');
-    assert.equal(long.entries.length, 10);
-    assert.equal(long.bandcamp.complete, false, 'a long playlist read in part says so');
     assert.equal(long.bandcamp.totalCount, 30);
+    assert.equal(long.entries.length, 30, 'a long playlist is loaded in full by scrolling it in Dig');
+    assert.equal(long.bandcamp.complete, true);
+
+    // Sync kept the track lists the collection page gave, so every release knows its tracks and running time.
+    const unread = Object.keys(lib.collection).filter((u) => !lib.releases[u].tracks?.length);
+    assert.deepEqual(unread, [], 'track lists for the whole collection, not just the first batch');
+    assert.ok(Object.keys(lib.collection).every((u) => lib.releases[u].tracks.every((t) => t.duration > 0)), 'with times');
     const twins = lib.playlists.filter((p) => p.name === 'Dancing & Crying');
     assert.equal(twins.length, 1, 'no twin made of a CampAmp playlist rebuilt on Bandcamp');
     assert.equal(twins[0].id, dc);
@@ -221,6 +226,12 @@ async function until(fn, label, timeout = 15000) {
     const owned = lib.playlists.find((p) => p.kind === 'playlist' && !p.bandcamp);
     assert.ok(owned && owned.entries.length > 0, 'playlist made from the collection');
     assert.ok(owned.entries.every((e) => lib.collection[e.releaseUrl]), 'playlist holds only owned releases');
+    // The header counts tracks, and the running time is complete (no "at least").
+    const tracks = owned.entries.reduce((n, e) => n + lib.releases[e.releaseUrl].tracks.length, 0);
+    const header = await ui.locator('.playlist-info .subtle').first().textContent();
+    assert.match(header, new RegExp(`^${tracks} tracks · \\d+:\\d\\d:\\d\\d`), `header: ${header}`);
+    assert.doesNotMatch(header, /at least|not read/);
+    console.log('Playlist header:', header);
     const wishUrl = Object.keys(lib.wishlist)[0];
     const refused = await ui.evaluate(
       ([id, url]) => window.campamp.library.saveRelease({ url, title: 'x' }, id),

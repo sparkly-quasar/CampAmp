@@ -129,9 +129,14 @@ about you or your library is sent.
     phone. Open the finished playlist in Dig and pick the CampAmp playlist in the
     bar (a playlist with the same name is picked for you): its tracks get ticked
     off, and again each time you reload it after adding more.
-  - Bandcamp's page holds only the first part of a long playlist, and CampAmp
-    makes no requests of its own to fetch the rest; it says when an import is
-    partial.
+  - Bandcamp's page holds only the first part of a long playlist. To get the
+    rest, CampAmp scrolls the playlist in the Dig panel, the way you would, and
+    keeps what the page loads (a progress bar shows how far it is). It makes no
+    requests of its own. If it stops short, it says how many tracks it got.
+- **Playlist sizes count tracks.** The header and sidebar give a playlist's
+  length in tracks and its running time. Sync reads the track lists of your
+  collection, so those numbers are real; until a release's track list has been
+  read, the header says so and gives the time as "at least".
 - **Wishlists are for music you don't own yet.** The Dig Pile is the default
   one, and you can make as many as you like (or one straight from your synced
   Bandcamp wishlist). Every row has a **Buy** button that opens Bandcamp's
@@ -275,8 +280,8 @@ API. Payment details are only ever typed into Bandcamp's or PayPal's own pages.
   may go missing until `src/preload/bandcamp.ts` is updated.
 - **Sync while signed in.** Bandcamp only shows hidden and private items on
   your own fan page when you're signed in, so sign in in the panel before
-  syncing. Very large collections take a while, since they load at scrolling
-  speed.
+  syncing. Very large collections and long playlists take a while, since they
+  load at scrolling speed.
 - **Bandcamp playlists are read-only from here.** As of late 2026 Bandcamp
   has no way to build or edit a playlist on the web, so CampAmp can't make one
   for you; it gives you the checklist and checks the result.

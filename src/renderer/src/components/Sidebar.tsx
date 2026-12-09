@@ -3,6 +3,18 @@ import type { Playlist, PlaylistKind } from '../../../shared/types';
 import { DIG_PILE_ID } from '../../../shared/types';
 import { Icon } from './Icon';
 import { useApp, type View } from './common';
+import { playlistSize } from '../views/LibraryViews';
+
+/** Tracks, once every release's track list is known; until then, entries. */
+function countOf(p: Playlist, releases: Parameters<typeof playlistSize>[1]): number {
+  const size = playlistSize(p.entries, releases);
+  return size.unread ? p.entries.length : size.tracks;
+}
+
+function countTitle(p: Playlist, releases: Parameters<typeof playlistSize>[1]): string {
+  const size = playlistSize(p.entries, releases);
+  return size.unread ? `${p.entries.length} entries (tracks and whole releases)` : `${size.tracks} tracks`;
+}
 
 function ListGroup({
   kind,
@@ -15,7 +27,7 @@ function ListGroup({
   lists: Playlist[];
   hint: string;
 }) {
-  const { view, go, isOwned } = useApp();
+  const { view, go, isOwned, library } = useApp();
   const [creating, setCreating] = useState(false);
   return (
     <>
@@ -34,7 +46,7 @@ function ListGroup({
               <Icon name={p.id === DIG_PILE_ID ? 'crate' : kind === 'wishlist' ? 'cart' : 'list'} size={18} />
               <span>{p.name}</span>
               {owned > 0 && <i className="owned-dot" title={`${owned} now owned`} />}
-              {!!p.entries.length && <em>{p.entries.length}</em>}
+              {!!p.entries.length && <em title={countTitle(p, library.releases)}>{countOf(p, library.releases)}</em>}
             </button>
           );
         })}

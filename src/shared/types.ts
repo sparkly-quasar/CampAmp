@@ -222,6 +222,8 @@ export interface PageReport {
 export interface SyncState {
   running: boolean;
   tab?: FanTab;
+  /** Loading every track of a long Bandcamp playlist: its title. */
+  playlist?: string;
   loaded: number;
   expected?: number;
   /** Shown when a sync ends. */

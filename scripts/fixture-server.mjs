@@ -154,6 +154,21 @@ function release(rel) {
 <h3>If you like ${esc(rel.title)}, you may also like:</h3><div class="grid">${others.map(card).join('')}</div>`);
 }
 
+/** A release's tracks as the fan page lists them (signed in, every track you bought). */
+function fanTracklist(rel) {
+  return rel.tracks.map((t, n) => ({ id: rel.i * 100 + n, title: t.title, artist: rel.artist, track_number: n + 1, duration: t.duration }));
+}
+
+/** The next items of a fan page, as its scripts fetch them: { items, tracklists }. */
+function fanItemsPart(tab, offset) {
+  const items = FAN[tab].slice(offset, offset + BATCH);
+  return {
+    items: items.map((r) => ({ item_url: `${ORIGIN}${pathOf(r)}`, tralbum_type: r.kind[0], tralbum_id: r.i, item_title: r.title, band_name: r.artist })),
+    tracklists: Object.fromEntries(items.map((r) => [`${r.kind[0]}${r.i}`, fanTracklist(r)])),
+    more_available: offset + BATCH < FAN[tab].length
+  };
+}
+
 // A fan page: the collection (or wishlist) tab shows a first batch, and
 // "view all" plus scrolling loads the rest in batches, like Bandcamp's.
 const FAN = { collection: releases.slice(0, 22), wishlist: releases.slice(24, 33) };
@@ -174,11 +189,14 @@ function fanPage(username, tab, own, signedIn) {
     ...(signedIn ? { identities: { fan: { username: signedIn } } } : {}),
     collection_data: { item_count: FAN.collection.length, batch_size: BATCH },
     wishlist_data: { item_count: FAN.wishlist.length, batch_size: BATCH },
+    tracklists: { [tab]: Object.fromEntries(list.slice(0, BATCH).map((r) => [`${r.kind[0]}${r.i}`, fanTracklist(r)])) },
     item_cache: {
       [tab]: Object.fromEntries(
         list.slice(0, BATCH).map((r) => [
           `${r.kind[0]}${r.i}`,
           {
+            tralbum_type: r.kind[0],
+            tralbum_id: r.i,
             item_url: `${ORIGIN}${pathOf(r)}`,
             item_title: r.title,
             band_name: r.artist,
@@ -204,10 +222,14 @@ function fanPage(username, tab, own, signedIn) {
   const rest = [...document.getElementById('rest').content.children];
   let expanded = false, loading = false;
   document.querySelector('.show-more').addEventListener('click', (e) => { expanded = true; e.target.style.display = 'none'; loadMore(); });
+  let offset = ${BATCH};
   function loadMore() {
     if (loading || !rest.length) return;
     loading = true;
-    setTimeout(() => { rest.splice(0, ${BATCH}).forEach((li) => grid.append(li)); loading = false; }, 300);
+    // Like Bandcamp's page: fetch the next items (with their track lists), then show them.
+    fetch('/api/fancollection/1/${tab}_items', { method: 'POST', body: JSON.stringify({ older_than_token: offset, count: ${BATCH} }) })
+      .then((r) => r.json())
+      .then(() => { offset += ${BATCH}; rest.splice(0, ${BATCH}).forEach((li) => grid.append(li)); loading = false; });
   }
   window.addEventListener('scroll', () => {
     if (expanded && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 200) loadMore();
@@ -242,17 +264,33 @@ const PLAYLISTS = {
   'long-one': {
     title: 'The Long One',
     isPrivate: false,
-    total: 30,
-    tracks: playlistTracks(owned.filter((r) => r.kind === 'album').flatMap((r) => r.tracks.map((_, n) => [r, n])).slice(0, 10))
+    // Bandcamp puts the first part in the page; its player fetches the rest as you scroll.
+    onPage: 10,
+    tracks: playlistTracks(owned.filter((r) => r.kind === 'album').flatMap((r) => r.tracks.map((_, n) => [r, n])).slice(0, 30))
   }
 };
 
+const PAGE = 10;
+
+/** What Bandcamp's player is sent for the next part of a playlist: { item_id, next_cursor }. */
+function playlistPart(body) {
+  const slug = Object.keys(PLAYLISTS)[Number(body.item_id) - 1];
+  const p = PLAYLISTS[slug];
+  if (!p) return undefined;
+  const from = Number(String(body.next_cursor ?? '').replace('cursor-', '')) || 0;
+  const tracks = p.tracks.slice(from, from + PAGE);
+  const next = from + PAGE < p.tracks.length ? `cursor-${from + PAGE}` : null;
+  return { tracklist: { itemType: 'playlist', tracks, nextCursor: next } };
+}
+
 function playlistPage(username, slug) {
   const p = PLAYLISTS[slug];
-  const total = p.total ?? p.tracks.length;
+  const total = p.tracks.length;
+  const onPage = p.onPage ?? total;
+  const id = Object.keys(PLAYLISTS).indexOf(slug) + 1;
   const blob = {
     appData: {
-      playlistId: Object.keys(PLAYLISTS).indexOf(slug) + 1,
+      playlistId: id,
       title: p.title,
       isPrivate: p.isPrivate,
       tracklist: {
@@ -260,15 +298,31 @@ function playlistPage(username, slug) {
         title: p.title,
         description: 'Made in the fixture app',
         tracksSummary: { totalCount: total },
-        nextCursor: total > p.tracks.length ? 'cursor-1' : null,
-        tracks: p.tracks
+        nextCursor: total > onPage ? `cursor-${onPage}` : null,
+        tracks: p.tracks.slice(0, onPage)
       }
     }
   };
+  const row = (t) => `<li><a href="${t.url}?from=playlist">${esc(t.title)}</a> by ${esc(t.artistName)}</li>`;
   return page(`${p.title} | ${username} (fixture)`, `
 <div id="PlaylistPage" data-blob="${esc(JSON.stringify(blob))}"></div>
 <h1>${esc(p.title)}</h1><p>${p.isPrivate ? 'Private' : 'Public'} playlist by <a href="/${username}">${username}</a></p>
-<ol>${p.tracks.map((t) => `<li><a href="${t.url}?from=playlist">${esc(t.title)}</a> by ${esc(t.artistName)}</li>`).join('')}</ol>`);
+<ol id="tracks">${p.tracks.slice(0, onPage).map(row).join('')}</ol>
+<div style="height:1400px"></div>
+<script>
+  // Like Bandcamp's player: near the end of the list, fetch the next part.
+  let cursor = ${JSON.stringify(total > onPage ? `cursor-${onPage}` : null)}, busy = false;
+  const list = document.getElementById('tracks');
+  async function more() {
+    if (!cursor || busy || window.innerHeight + window.scrollY < document.documentElement.scrollHeight - 1500) return;
+    busy = true;
+    const answer = await fetch('/api/player/2/player_data_web', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ item_type: 'playlist', item_id: ${id}, next_cursor: cursor }) }).then((r) => r.json());
+    for (const t of answer.tracklist.tracks) list.insertAdjacentHTML('beforeend', '<li><a href="' + t.url + '?from=playlist">' + t.title + '</a> by ' + t.artistName + '</li>');
+    cursor = answer.tracklist.nextCursor;
+    busy = false;
+  }
+  window.addEventListener('scroll', more);
+</script>`);
 }
 
 /** The Playlists tab: Bandcamp fills the list in after the page loads. */
@@ -337,6 +391,20 @@ http
     if (url.pathname === '/search') return html(search(url.searchParams.get('q') ?? ''));
     if ((m = /^\/(fan-user|other-fan)(\/wishlist)?\/?$/.exec(url.pathname))) {
       return send(200, 'text/html; charset=utf-8', fanPage(m[1], m[2] ? 'wishlist' : 'collection', m[1] === 'fan-user', signedIn));
+    }
+    if (req.method === 'POST' && url.pathname.startsWith('/api/')) {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        let json = {};
+        try { json = JSON.parse(body || '{}'); } catch { /* empty */ }
+        const fan = /^\/api\/fancollection\/1\/(collection|wishlist)_items$/.exec(url.pathname);
+        const answer = fan ? fanItemsPart(fan[1], Number(json.older_than_token) || BATCH)
+          : url.pathname === '/api/player/2/player_data_web' ? playlistPart(json) : undefined;
+        if (!answer) return send(404, 'application/json', '{"error":true}');
+        send(200, 'application/json', JSON.stringify(answer));
+      });
+      return;
     }
     if ((m = /^\/(fan-user)\/playlists\/?$/.exec(url.pathname))) return html(playlistsTab(m[1]));
     if ((m = /^\/(fan-user)\/playlist\/([\w-]+)\/?$/.exec(url.pathname)) && PLAYLISTS[m[2]]) return html(playlistPage(m[1], m[2]));

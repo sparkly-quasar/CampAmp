@@ -122,8 +122,11 @@ function FanBar({ report }: { report: PageReport }) {
         <i className="spinner" />
         <div className="nv-text">
           <strong>
-            Syncing your {sync.tab}: {sync.loaded}
-            {sync.expected ? ` of ${sync.expected}` : ''} loaded
+            {sync.tab
+              ? `Syncing your ${sync.tab}: ${sync.loaded}${sync.expected ? ` of ${sync.expected}` : ''} loaded`
+              : sync.playlist
+                ? `Loading every track of "${sync.playlist}": ${sync.loaded}${sync.expected ? ` of ${sync.expected}` : ''}`
+                : 'Reading your playlists on Bandcamp…'}
           </strong>
           <div className="progress">
             <div style={{ width: pct !== undefined ? `${pct}%` : '35%' }} className={pct === undefined ? 'indeterminate' : ''} />
@@ -179,11 +182,31 @@ const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().t
 
 /** On a playlist page on Bandcamp: import it, or tick off the CampAmp playlist you rebuilt there. */
 function BandcampPlaylistBar({ report }: { report: PageReport }) {
-  const { library, go } = useApp();
+  const { library, go, sync } = useApp();
   const bc = report.bandcampPlaylist!;
   const linked = library.playlists.find((p) => p.bandcamp?.url === bc.url);
   const candidates = library.playlists.filter((p) => p.kind === 'playlist' && !p.bandcamp);
   const [choice, setChoice] = useState(() => candidates.find((p) => sameName(p.name, bc.title))?.id ?? '');
+  if (sync.running && sync.playlist) {
+    const pct = sync.expected ? Math.min(100, Math.round((sync.loaded / sync.expected) * 100)) : undefined;
+    return (
+      <div className="now-viewing fan">
+        <i className="spinner" />
+        <div className="nv-text">
+          <strong>
+            Loading every track of "{sync.playlist}": {sync.loaded}
+            {sync.expected ? ` of ${sync.expected}` : ''}
+          </strong>
+          <div className="progress">
+            <div style={{ width: pct !== undefined ? `${pct}%` : '35%' }} className={pct === undefined ? 'indeterminate' : ''} />
+          </div>
+        </div>
+        <button className="button" onClick={() => void window.campamp.account.stopSync()}>
+          Stop
+        </button>
+      </div>
+    );
+  }
   const count = `${bc.totalCount ?? bc.tracks.length} track${(bc.totalCount ?? bc.tracks.length) === 1 ? '' : 's'}`;
   const visibility = bc.isPrivate === undefined ? '' : bc.isPrivate ? ' · private' : ' · public';
 
@@ -220,7 +243,7 @@ function BandcampPlaylistBar({ report }: { report: PageReport }) {
           {count}
           {visibility}
           {linked ? ` · in CampAmp as "${linked.name}"` : ''}
-          {!bc.complete && ` · this page holds the first ${bc.tracks.length}`}
+          {!bc.complete && ` · ${bc.tracks.length} loaded so far: ${linked ? 'Update' : 'Import'} loads the rest by scrolling to the end`}
         </span>
       </div>
       {!linked && candidates.length > 0 && (

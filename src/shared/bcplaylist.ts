@@ -72,6 +72,69 @@ function cleanPlaylistTrack(input: unknown, options?: SanitizeOptions): Bandcamp
   return track;
 }
 
+/**
+ * A track as Bandcamp's playlist data spells it (the page's data-blob, and the
+ * answers its own player fetches as you scroll), in CampAmp's shape. Unchecked:
+ * sanitize after.
+ */
+export function playlistTrackFromJson(t: any, canonical: (url: unknown) => string | undefined): Record<string, unknown> {
+  const artId = Number(t?.album?.artId ?? t?.artId);
+  return {
+    title: t?.title,
+    artist: t?.artistName ?? t?.artist ?? t?.band_name,
+    url: canonical(t?.url ?? t?.title_link),
+    albumUrl: canonical(t?.album?.url),
+    albumTitle: t?.album?.title,
+    artUrl: Number.isInteger(artId) && artId > 0 ? `https://f4.bcbits.com/img/a${String(artId).padStart(10, '0')}_7.jpg` : undefined,
+    duration: typeof t?.duration === 'number' ? t.duration : undefined
+  };
+}
+
+/** The tracks in a JSON answer from Bandcamp's player, if it holds a playlist's tracks. */
+export function tracksInPlayerJson(json: any): { tracks: unknown[]; nextCursor?: unknown } | undefined {
+  const list = json?.tracklist ?? json?.appData?.tracklist ?? json;
+  if (!list || !Array.isArray(list.tracks)) return undefined;
+  return { tracks: list.tracks, nextCursor: list.nextCursor ?? list.next_cursor };
+}
+
+const trackKey = (t: BandcampPlaylistTrack) => t.url ?? `${(t.artist ?? '').toLowerCase()}|${t.title.toLowerCase()}`;
+
+/**
+ * One track list from several reads of the same playlist, in order: the page's
+ * own data first, then the parts Bandcamp loaded as it scrolled, then tracks
+ * only seen as links on the page. A track already there isn't added again, but
+ * a fuller copy of it (with album and artist) replaces a bare one.
+ */
+export function mergePlaylistTracks(...lists: BandcampPlaylistTrack[][]): BandcampPlaylistTrack[] {
+  const out: BandcampPlaylistTrack[] = [];
+  const at = new Map<string, number>();
+  for (const list of lists) {
+    for (const t of list) {
+      const key = trackKey(t);
+      const index = at.get(key);
+      if (index === undefined) {
+        at.set(key, out.length);
+        out.push(t);
+      } else if (!out[index].albumUrl && !out[index].artist && (t.albumUrl || t.artist)) {
+        out[index] = { ...t, ...definedOnly(out[index]), albumUrl: t.albumUrl, artist: t.artist ?? out[index].artist };
+      }
+    }
+  }
+  return out;
+}
+
+function definedOnly<T extends object>(obj: T): Partial<T> {
+  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
+
+export function sanitizePlaylistTracks(input: unknown, options?: SanitizeOptions): BandcampPlaylistTrack[] {
+  if (!Array.isArray(input)) return [];
+  return input
+    .slice(0, MAX_PLAYLIST_TRACKS)
+    .map((t) => cleanPlaylistTrack(t, options))
+    .filter((t): t is BandcampPlaylistTrack => !!t);
+}
+
 /** Only accepted when the report's page really is that playlist page. */
 export function sanitizeBandcampPlaylist(input: unknown, pageUrl: string, options?: SanitizeOptions): BandcampPlaylist | undefined {
   if (!input || typeof input !== 'object') return undefined;
@@ -80,12 +143,8 @@ export function sanitizeBandcampPlaylist(input: unknown, pageUrl: string, option
   if (!url || bandcampPlaylistUrl(p.url, options) !== url) return undefined;
   const title = cleanText(p.title);
   if (!title) return undefined;
-  const tracks = Array.isArray(p.tracks)
-    ? p.tracks
-        .slice(0, MAX_PLAYLIST_TRACKS)
-        .map((t) => cleanPlaylistTrack(t, options))
-        .filter((t): t is BandcampPlaylistTrack => !!t)
-    : [];
+  // Tracks in the page's data, then any further ones only shown as links on it (loaded as it scrolled).
+  const tracks = mergePlaylistTracks(sanitizePlaylistTracks(p.tracks, options), sanitizePlaylistTracks(p.linkedTracks, options));
   const playlist: BandcampPlaylist = { url, title, tracks, complete: p.complete === true };
   const description = cleanText(p.description, 2000);
   if (description) playlist.description = description;

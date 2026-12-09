@@ -6,6 +6,8 @@
 // main process.
 
 import { ipcRenderer } from 'electron';
+import { playlistTrackFromJson } from '../shared/bcplaylist.ts';
+import { fanTrackLists } from '../shared/fantracks.ts';
 
 type Kind = 'album' | 'track';
 
@@ -250,6 +252,8 @@ interface FanOut {
   ownPage?: boolean;
   expected?: number;
   items: Array<CardOut & { date?: string }>;
+  /** Track lists of the items, when the page's data has them. */
+  trackLists?: ReturnType<typeof fanTrackLists>;
 }
 
 function pageData(): any {
@@ -331,7 +335,8 @@ function readFanPage(): FanOut | undefined {
   const ownPage = blob?.fan_data?.is_own_page === true || (!!signedIn && signedIn === pageUser);
   const countText = text(document.querySelector(`[data-tab="${tab}"] .count, #grid-tabs [data-tab="${tab}"] .count`));
   const expected = Number(blob?.[`${tab}_data`]?.item_count ?? countText?.replace(/\D/g, '')) || undefined;
-  return { tab, ownPage, expected, items: [...byUrl.values()] };
+  const trackLists = fanTrackLists(blob, tab, (u) => (typeof u === 'string' ? canonical(u) : undefined));
+  return { tab, ownPage, expected, items: [...byUrl.values()], trackLists };
 }
 
 // ---------- playlists on Bandcamp ----------
@@ -340,11 +345,6 @@ const PLAYLIST_PATH = /^\/([a-z0-9][a-z0-9_-]*)\/playlist\/([a-z0-9][a-z0-9_-]*)
 
 function isBandcampHost(): boolean {
   return location.hostname === 'bandcamp.com' || /^(127\.0\.0\.1|localhost)$/.test(location.hostname);
-}
-
-function artFromId(id: unknown): string | undefined {
-  const n = Number(id);
-  return Number.isInteger(n) && n > 0 ? `https://f4.bcbits.com/img/a${String(n).padStart(10, '0')}_7.jpg` : undefined;
 }
 
 /** The playlist page's own data: `#PlaylistPage[data-blob]` → appData.tracklist. */
@@ -367,15 +367,18 @@ function readBandcampPlaylist(): Record<string, unknown> | undefined {
   const app = playlistBlob();
   const list = app?.tracklist;
   if (!list) return undefined;
-  const tracks = (Array.isArray(list.tracks) ? list.tracks : []).map((t: any) => ({
-    title: t?.title,
-    artist: t?.artistName ?? t?.artist ?? t?.band_name,
-    url: canonical(t?.url ?? t?.title_link),
-    albumUrl: canonical(t?.album?.url),
-    albumTitle: t?.album?.title,
-    artUrl: artFromId(t?.album?.artId ?? t?.artId),
-    duration: typeof t?.duration === 'number' ? t.duration : undefined
-  }));
+  const tracks = (Array.isArray(list.tracks) ? list.tracks : []).map((t: any) => playlistTrackFromJson(t, (u) => (typeof u === "string" ? canonical(u) : undefined)));
+  // Tracks the page loaded as it scrolled show as links marked from=playlist, in order.
+  const linkedTracks: Array<{ url: string; title?: string }> = [];
+  const seenLinks = new Set<string>();
+  for (const a of document.querySelectorAll<HTMLAnchorElement>('a[href*="/track/"][href*="from=playlist"]')) {
+    if (a.closest('.campamp-chip')) continue;
+    const url = canonical(a.href);
+    const title = text(a);
+    if (!url || !title || seenLinks.has(url)) continue;
+    seenLinks.add(url);
+    linkedTracks.push({ url, title });
+  }
   const total = Number(list.tracksSummary?.totalCount);
   return {
     url: `${location.origin}${location.pathname.replace(/\/+$/, '')}`,
@@ -384,6 +387,7 @@ function readBandcampPlaylist(): Record<string, unknown> | undefined {
     isPrivate: typeof app.isPrivate === 'boolean' ? app.isPrivate : undefined,
     totalCount: Number.isFinite(total) ? total : undefined,
     tracks,
+    linkedTracks,
     // The page's data holds the first part of a long playlist; the rest loads as you scroll.
     complete: !list.nextCursor
   };
@@ -474,6 +478,32 @@ function startSync(): void {
   };
   syncing = { timer: setInterval(step, 1200), stable: 0, last: -1 };
   step();
+}
+
+/**
+ * Loads the rest of a long playlist the way you would: scroll to the end, and
+ * press a "load more" button if the page has one. The page's own player fetches
+ * the tracks; CampAmp reads them as they arrive.
+ */
+let playlistLoading: ReturnType<typeof setInterval> | undefined;
+
+function startPlaylistLoad(): void {
+  stopPlaylistLoad();
+  const step = () => {
+    const more = [...document.querySelectorAll<HTMLElement>('button, a[role="button"]')].find(
+      (b) => b.offsetParent !== null && !b.closest('.campamp-chip') && /^\s*(load|show|view|see)\s+(more|all)\b/i.test(b.textContent ?? '')
+    );
+    more?.click();
+    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+    report(true);
+  };
+  playlistLoading = setInterval(step, 1200);
+  step();
+}
+
+function stopPlaylistLoad(): void {
+  if (playlistLoading) clearInterval(playlistLoading);
+  playlistLoading = undefined;
 }
 
 // ---------- chips on listing pages ----------
@@ -612,6 +642,7 @@ function report(force = false): void {
     (release?.tracks as unknown[])?.length,
     fan?.items.length,
     (bandcampPlaylist?.tracks as unknown[])?.length,
+    (bandcampPlaylist?.linkedTracks as unknown[])?.length,
     links.length,
     payload.signedInAs
   ]);
@@ -639,7 +670,11 @@ window.addEventListener('load', () => scheduleReport(200));
 
 ipcRenderer.on('campamp:refresh', () => void refreshStatuses());
 ipcRenderer.on('campamp:sync-start', () => startSync());
-ipcRenderer.on('campamp:sync-stop', () => stopSync());
+ipcRenderer.on('campamp:sync-stop', () => {
+  stopSync();
+  stopPlaylistLoad();
+});
+ipcRenderer.on('campamp:playlist-load-start', () => startPlaylistLoad());
 
 ipcRenderer.on('campamp:show-buy', () => {
   const target = document.querySelector<HTMLElement>('#buyAlbumLink, .buyItem, .buy-link, [class*="buy" i]');

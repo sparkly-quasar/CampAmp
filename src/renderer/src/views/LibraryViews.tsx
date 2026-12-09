@@ -300,6 +300,48 @@ function Mosaic({ playlist, releases }: { playlist: Playlist; releases: Record<s
   );
 }
 
+/**
+ * Tracks in a playlist and their running time. Whole releases count all their
+ * tracks, once CampAmp knows them (from Sync, or from opening or playing them).
+ */
+export function playlistSize(entries: PlaylistEntry[], releases: Record<string, Release>) {
+  let tracks = 0;
+  let seconds = 0;
+  /** Whole releases whose track lists CampAmp hasn't read yet. */
+  let unread = 0;
+  /** Tracks without a known length. */
+  let untimed = 0;
+  for (const entry of entries) {
+    const release = releases[entry.releaseUrl];
+    if (entry.track) {
+      tracks++;
+      if (entry.track.duration) seconds += entry.track.duration;
+      else {
+        const known = release?.tracks?.find((t) => t.title === entry.track!.title)?.duration;
+        if (known) seconds += known;
+        else untimed++;
+      }
+    } else if (release?.tracks?.length) {
+      tracks += release.tracks.length;
+      for (const t of release.tracks) {
+        if (t.duration) seconds += t.duration;
+        else untimed++;
+      }
+    } else if (release?.kind === 'track') {
+      tracks++;
+      untimed++;
+    } else unread++;
+  }
+  return { tracks, seconds, unread, untimed };
+}
+
+function sizeText(size: ReturnType<typeof playlistSize>): string {
+  const parts = [`${size.tracks} track${size.tracks === 1 ? '' : 's'}`];
+  if (size.unread) parts[0] += ` + ${size.unread} release${size.unread === 1 ? '' : 's'} not read yet`;
+  if (size.seconds) parts.push(`${size.unread || size.untimed ? 'at least ' : ''}${formatTime(size.seconds)}`);
+  return parts.join(' · ');
+}
+
 function entryDuration(entry: PlaylistEntry, releases: Record<string, Release>): number | undefined {
   if (entry.track) return entry.track.duration;
   const tracks = releases[entry.releaseUrl]?.tracks;
@@ -489,7 +531,7 @@ export function PlaylistView({ id }: { id: string }) {
     );
   }
 
-  const total = playlist.entries.reduce((sum, e) => sum + (entryDuration(e, library.releases) ?? 0), 0);
+  const size = playlistSize(playlist.entries, library.releases);
   const items = (entries: PlaylistEntry[]) => entries.flatMap((e) => entryItems(e, library.releases));
   const playFrom = (entry: PlaylistEntry) => {
     const list = shown.map((r) => r.entry);
@@ -531,7 +573,15 @@ export function PlaylistView({ id }: { id: string }) {
             </h1>
           )}
           <p className="subtle">
-            {playlist.entries.length} items{total ? ` · ${formatTime(total)}` : ''}
+            <span
+              title={
+                size.unread
+                  ? 'CampAmp counts the tracks of a release once it knows them: Sync your collection, or open or play the release.'
+                  : undefined
+              }
+            >
+              {sizeText(size)}
+            </span>
             {playlist.bandcamp && ` · on Bandcamp as "${playlist.bandcamp.title}"`}
             {isWishlist && toBuy.length > 0 && (
               <>

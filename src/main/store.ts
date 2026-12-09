@@ -13,7 +13,8 @@ import type {
   PlaylistEntry,
   PlaylistKind,
   Release,
-  SaveResult
+  SaveResult,
+  TrackInfo
 } from '../shared/types.ts';
 import { DIG_PILE_ID, isOwned } from '../shared/types.ts';
 import { cleanUsername, mergeRelease, releaseFromCard, sanitizeRelease } from '../shared/sanitize.ts';
@@ -317,6 +318,23 @@ export class LibraryStore {
     return { added };
   }
 
+  /**
+   * Track lists Bandcamp's fan page gave for releases in the library. They fill
+   * in releases whose tracks CampAmp hadn't read; a release page read later
+   * (with stream links and track pages) replaces them.
+   */
+  applyTrackLists(lists: Array<{ url: string; tracks: TrackInfo[] }>): number {
+    let changed = 0;
+    for (const { url, tracks } of lists) {
+      const release = this.library.releases[url];
+      if (!release || !tracks.length || (release.tracks?.length ?? 0) >= tracks.length) continue;
+      release.tracks = release.kind === 'track' ? tracks.slice(0, 1) : tracks;
+      changed++;
+    }
+    if (changed) this.changed();
+    return changed;
+  }
+
   // ---------- playlists on Bandcamp ----------
 
   /** The CampAmp playlist tied to a Bandcamp playlist, if any. */
@@ -332,6 +350,8 @@ export class LibraryStore {
   noteBandcampPlaylist(bc: BandcampPlaylist): Playlist | undefined {
     const linked = this.linkedTo(bc.url);
     if (!linked) return undefined;
+    // Part of a long playlist (just its page) doesn't replace a full read of it.
+    if (!bc.complete && linked.bandcamp!.complete && bc.tracks.length < linked.bandcamp!.tracks.length) return linked;
     linked.bandcamp = linkFrom(bc, linked.bandcamp!.origin);
     if (linked.bandcamp.origin === 'imported' && bc.complete) this.fillFromBandcamp(linked, bc);
     this.changed();

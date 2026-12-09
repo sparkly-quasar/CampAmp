@@ -4,14 +4,25 @@ import { Readable } from 'node:stream';
 import { promises as fs } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { BackgroundReader, BandcampPanel, configureBandcampSession } from './bandcamp.ts';
+import { BackgroundReader, BandcampPanel, configureBandcampSession, isBandcampApi, watchPageAnswers } from './bandcamp.ts';
 import { LibraryStore } from './store.ts';
 import { LOCAL_SCHEME, LocalLibrary } from './local.ts';
 import { Updater } from './updater.ts';
 import { extensionOf } from '../shared/local.ts';
 import { exportPlaylist, parseImport, toLibraryJson } from '../shared/export.ts';
 import { djTracks, toDjM3u8 } from '../shared/djexport.ts';
-import { bandcampPlaylistUrl, playlistOwner, playlistsTabUrl, sanitizeBandcampPlaylist, sanitizePlaylistLinks } from '../shared/bcplaylist.ts';
+import { fanTrackLists, type FanTrackList } from '../shared/fantracks.ts';
+import {
+  bandcampPlaylistUrl,
+  mergePlaylistTracks,
+  playlistOwner,
+  playlistTrackFromJson,
+  playlistsTabUrl,
+  sanitizeBandcampPlaylist,
+  sanitizePlaylistLinks,
+  sanitizePlaylistTracks,
+  tracksInPlayerJson
+} from '../shared/bcplaylist.ts';
 import {
   canonicalReleaseUrl,
   cleanUsername,
@@ -26,6 +37,7 @@ import {
 import {
   DIG_PILE_ID,
   type BandcampPlaylist,
+  type BandcampPlaylistTrack,
   type ExportFormat,
   type CardStatus,
   type FanCard,
@@ -235,6 +247,8 @@ async function releaseMenu(release: Release): Promise<void> {
 let syncState: SyncState = { running: false, loaded: 0 };
 let syncAbort: (() => void) | undefined;
 let syncWaiter: ((progress: { loaded: number; expected?: number; done: boolean }) => void) | undefined;
+/** Track lists a sync has found for items it hasn't stored yet. */
+let syncTrackLists: FanTrackList[] | undefined;
 /** The newest full item list a fan-page report gave for each tab during a sync. */
 const syncItems: Partial<Record<FanTab, FanCard[]>> = {};
 
@@ -263,6 +277,21 @@ async function syncFanPage(tabs: FanTab[]): Promise<void> {
       if (stopped) break;
       setSync({ running: true, tab, loaded: 0, expected: undefined, result: undefined });
       delete syncItems[tab];
+      // As the page scrolls, its scripts fetch the next items with their track lists: keep those.
+      const canonical = (u: unknown) => canonicalReleaseUrl(u, undefined, sanitizeOptions);
+      // Kept until the sync stores the items they belong to.
+      const trackLists: FanTrackList[] = [];
+      syncTrackLists = trackLists;
+      const stopWatching =
+        tab === 'collection'
+          ? watchPageAnswers(
+              panel.contents,
+              (u) => isBandcampApi(u, /collection_items/, fixtureOrigin),
+              (json) => {
+                if (lastReport?.fan?.ownPage) trackLists.push(...fanTrackLists(json, undefined, canonical));
+              }
+            )
+          : () => undefined;
       await panel.contents.loadURL(fanPageUrl(username, tab, BANDCAMP_ORIGIN)).catch(() => undefined);
       await new Promise((r) => setTimeout(r, 1200));
       if (stopped) break;
@@ -277,10 +306,13 @@ async function syncFanPage(tabs: FanTab[]): Promise<void> {
         panel?.contents.send('campamp:sync-start');
       });
       syncWaiter = undefined;
+      stopWatching();
       const items = syncItems[tab] ?? [];
       // Only a run that loaded Bandcamp's full count may drop items that are gone.
       const complete = !stopped && progress.expected !== undefined && items.length >= progress.expected;
       store.recordFanItems(tab, items, { complete, expected: progress.expected });
+      syncTrackLists = undefined;
+      if (trackLists.length) applyFanTrackLists(trackLists);
       const label = tab === 'collection' ? 'in your collection' : 'on your wishlist';
       summary.push(
         progress.expected !== undefined && items.length < progress.expected
@@ -306,23 +338,115 @@ async function syncFanPage(tabs: FanTab[]): Promise<void> {
 
 function importBandcamp(bc: BandcampPlaylist): string {
   const { playlist, created } = store.importBandcampPlaylist(bc);
-  // Bandcamp puts only the first part of a long playlist in the page; CampAmp doesn't ask it for more.
-  const part = bc.complete ? '' : ` (Bandcamp's page held the first ${bc.tracks.length} of ${bc.totalCount ?? 'its'} tracks)`;
+  const part = bc.complete ? '' : ` (only ${bc.tracks.length} of its ${bc.totalCount ?? ''} tracks loaded: open it in Dig and import again for the rest)`;
   if (playlist.bandcamp?.origin === 'copy') notice(`Checked "${playlist.name}" against Bandcamp${part}`);
   else notice(`${created ? 'Imported' : 'Updated'} "${playlist.name}" from Bandcamp${part}`);
   return playlist.id;
 }
 
-/** Read one Bandcamp playlist out of sight (one page, on your click) and import it. */
+// ---------- loading every track of a long Bandcamp playlist ----------
+
+/** Tracks of the playlist being loaded in the panel, from each place they show up. */
+interface PlaylistLoad {
+  url: string;
+  latest?: BandcampPlaylist;
+  fromPage: BandcampPlaylistTrack[];
+  fromPlayer: BandcampPlaylistTrack[];
+  fromLinks: BandcampPlaylistTrack[];
+  playerDone: boolean;
+}
+let playlistLoad: PlaylistLoad | undefined;
+
+/**
+ * Bandcamp's page holds only the first part of a long playlist; the rest loads
+ * as you scroll. So this opens the playlist in Dig and scrolls it to the end, at
+ * reading pace, like a sync. The tracks come from what the page itself loads:
+ * the answers its player gets (read the way the browser's developer tools show
+ * them) and the track links it adds. CampAmp sends no requests of its own.
+ */
+async function loadFullPlaylist(url: string, withinSync = false): Promise<BandcampPlaylist | undefined> {
+  if (!panel || (syncState.running && !withinSync) || playlistLoad) return undefined;
+  const contents = panel.contents;
+  const state: PlaylistLoad = { url, fromPage: [], fromPlayer: [], fromLinks: [], playerDone: false };
+  playlistLoad = state;
+  const playerDone = () => state.playerDone;
+  const previousSync = syncState;
+  let stopped = false;
+  const previousAbort = syncAbort;
+  syncAbort = () => {
+    stopped = true;
+    previousAbort?.();
+  };
+
+  const canonical = (u: unknown) => canonicalReleaseUrl(u, undefined, sanitizeOptions);
+  const stopWatching = watchPageAnswers(
+    contents,
+    (u) => isBandcampApi(u, /player|playlist/, fixtureOrigin),
+    (json) => {
+      const found = tracksInPlayerJson(json);
+      if (!found) return;
+      state.fromPlayer.push(...sanitizePlaylistTracks(found.tracks.map((t) => playlistTrackFromJson(t, canonical)), sanitizeOptions));
+      if (!found.nextCursor) state.playerDone = true;
+    }
+  );
+  try {
+    sendToUi('app:navigate', 'dig');
+    if (bandcampPlaylistUrl(contents.getURL(), sanitizeOptions) !== url) await contents.loadURL(url).catch(() => undefined);
+    const merged = () => mergePlaylistTracks(state.fromPage, state.fromPlayer, state.fromLinks);
+    // The page reports as it loads (see the page-report handler), so read it fresh each time.
+    const current = (): BandcampPlaylist | undefined => state.latest;
+    for (let i = 0; i < 40 && !current() && !stopped; i++) await new Promise((r) => setTimeout(r, 250));
+    const first = current();
+    if (!first) return undefined;
+    const total = first.totalCount;
+    setSync({ running: true, tab: undefined, playlist: first.title, loaded: merged().length, expected: total, result: undefined });
+    if (!first.complete) {
+      contents.send('campamp:playlist-load-start');
+      const started = Date.now();
+      let last = -1;
+      let still = 0;
+      while (!stopped && Date.now() - started < 15 * 60 * 1000) {
+        await new Promise((r) => setTimeout(r, 1000));
+        const count = merged().length;
+        setSync({ loaded: count });
+        if (total !== undefined && count >= total) break;
+        still = count === last ? still + 1 : 0;
+        last = count;
+        // Nothing new for a while: the page has shown all it will.
+        if (still >= (playerDone() ? 3 : 12)) break;
+      }
+      contents.send('campamp:sync-stop');
+    }
+    const tracks = merged();
+    const latest = current() ?? first;
+    return { ...latest, tracks, complete: total !== undefined ? tracks.length >= total : latest.complete || playerDone() };
+  } finally {
+    stopWatching();
+    playlistLoad = undefined;
+    syncAbort = previousAbort;
+    if (withinSync) setSync({ ...previousSync, playlist: undefined });
+    else setSync({ running: false, playlist: undefined, result: stopped ? 'Stopped loading the playlist' : undefined });
+  }
+}
+
+/** A Bandcamp playlist with every track: as read if it was all there, else loaded in full in Dig. */
+async function wholePlaylist(bc: BandcampPlaylist, withinSync = false): Promise<BandcampPlaylist> {
+  if (bc.complete || !panel) return bc;
+  return (await loadFullPlaylist(bc.url, withinSync)) ?? bc;
+}
+
+/** Import one Bandcamp playlist (on your click): read out of sight, or in Dig when it's long. */
 async function importPlaylistFrom(url: string): Promise<string | undefined> {
-  if (lastReport?.bandcampPlaylist?.url === url) return importBandcamp(lastReport.bandcampPlaylist);
-  notice('Reading the playlist from Bandcamp…');
-  const bc = await reader?.readPlaylist(url);
+  let bc = lastReport?.bandcampPlaylist?.url === url ? lastReport.bandcampPlaylist : undefined;
+  if (!bc) {
+    notice('Reading the playlist from Bandcamp…');
+    bc = await reader?.readPlaylist(url);
+  }
   if (!bc) {
     notice("Couldn't read that playlist. Open it in Dig, then press Import there.");
     return undefined;
   }
-  return importBandcamp(bc);
+  return importBandcamp(await wholePlaylist(bc));
 }
 
 let playlistSyncing = false;
@@ -346,8 +470,10 @@ async function syncBandcampPlaylists(): Promise<string | undefined> {
     let imported = 0;
     let updated = 0;
     for (const url of urls) {
-      const bc = await reader.readPlaylist(url);
+      let bc = await reader.readPlaylist(url);
       if (!bc) continue;
+      // A long one is loaded in full in Dig, where it can scroll.
+      if (!bc.complete) bc = await wholePlaylist(bc, syncState.running);
       if (store.importBandcampPlaylist(bc).created) imported++;
       else updated++;
     }
@@ -609,13 +735,15 @@ function registerUiHandlers(): void {
     await fs.writeFile(filePath, exportPlaylist(fmt, playlist, store.get().releases), 'utf8');
     return filePath;
   });
-  handle('bandcamp:import-current', () => {
+  handle('bandcamp:import-current', async () => {
     const bc = lastReport?.bandcampPlaylist;
-    return bc ? importBandcamp(bc) : undefined;
+    return bc ? importBandcamp(await wholePlaylist(bc)) : undefined;
   });
-  handle('bandcamp:link-current', (id: unknown) => {
-    const bc = lastReport?.bandcampPlaylist;
-    if (typeof id !== 'string' || !bc || !store.linkBandcamp(id, bc)) return false;
+  handle('bandcamp:link-current', async (id: unknown) => {
+    const first = lastReport?.bandcampPlaylist;
+    if (typeof id !== 'string' || !first) return false;
+    const bc = await wholePlaylist(first);
+    if (!store.linkBandcamp(id, bc)) return false;
     notice(`Checking "${store.playlist(id)?.name}" against "${bc.title}" on Bandcamp`);
     return true;
   });
@@ -744,7 +872,24 @@ function registerLocalHandlers(): void {
   handle('local:files', (url: unknown) => (typeof url === 'string' ? local.filesFor(url) : []));
 }
 
-function handleFanPage(fan: NonNullable<PageReport['fan']>): void {
+/**
+ * Keep the track lists your own fan page gave (signed in, Bandcamp lists every
+ * track you bought; someone else's page lists only a featured one).
+ */
+function applyFanTrackLists(lists: FanTrackList[]): void {
+  const clean = lists
+    .map(({ url, tracks }) => ({
+      url,
+      // Titles, artists, numbers and times only: checked like a release page's.
+      tracks: (sanitizeRelease({ url: 'https://x.bandcamp.com/album/x', title: 'x', tracks }, sanitizeOptions)?.tracks ?? []).map(
+        ({ title, artist, trackNum, duration }) => ({ title, artist, trackNum, duration })
+      )
+    }))
+    .filter((l) => l.tracks.length);
+  if (clean.length) store.applyTrackLists(clean);
+}
+
+function handleFanPage(fan: NonNullable<PageReport['fan']>, trackLists?: FanTrackList[]): void {
   const account = store.get().account;
   if (!account) {
     // Bandcamp says this is the signed-in fan's own page: link it.
@@ -755,6 +900,9 @@ function handleFanPage(fan: NonNullable<PageReport['fan']>): void {
   } else if (account.username !== fan.username) return;
   if (syncState.running && syncState.tab === fan.tab) syncItems[fan.tab] = fan.items;
   else store.recordFanItems(fan.tab, fan.items, { expected: fan.expected });
+  if (!fan.ownPage || fan.tab !== 'collection' || !trackLists?.length) return;
+  if (syncState.running && syncState.tab === 'collection' && syncTrackLists) syncTrackLists.push(...trackLists);
+  else applyFanTrackLists(trackLists);
 }
 
 // ---------- IPC: the Bandcamp panel's preload ----------
@@ -775,8 +923,15 @@ function registerPanelHandlers(): void {
       reader?.reported(report);
       return;
     }
-    // Opening a Bandcamp playlist you tied to a CampAmp one ticks off its checklist.
-    if (bandcampPlaylist) store.noteBandcampPlaylist(bandcampPlaylist);
+    if (bandcampPlaylist && playlistLoad?.url === bandcampPlaylist.url) {
+      const raw = extra.bandcampPlaylist as Record<string, unknown>;
+      playlistLoad.latest = bandcampPlaylist;
+      playlistLoad.fromPage = sanitizePlaylistTracks(raw.tracks, sanitizeOptions);
+      playlistLoad.fromLinks = sanitizePlaylistTracks(raw.linkedTracks, sanitizeOptions);
+    } else if (bandcampPlaylist) {
+      // Opening a Bandcamp playlist you tied to a CampAmp one ticks off its checklist.
+      store.noteBandcampPlaylist(bandcampPlaylist);
+    }
     lastReport = report;
     if (report.release && report.release.url !== lastSeenUrl) {
       lastSeenUrl = report.release.url;
@@ -786,7 +941,18 @@ function registerPanelHandlers(): void {
       pendingBuy = undefined;
       setTimeout(() => panel?.showBuy(), 400);
     }
-    if (report.fan) handleFanPage(report.fan);
+    if (report.fan) {
+      const rawFan = (extra.fan ?? {}) as Record<string, unknown>;
+      const canonical = (u: unknown) => canonicalReleaseUrl(u, undefined, sanitizeOptions);
+      // Re-checked here: the panel's list could claim anything.
+      const lists = Array.isArray(rawFan.trackLists)
+        ? (rawFan.trackLists as FanTrackList[])
+            .slice(0, 20000)
+            .map((l) => ({ url: canonical(l?.url), tracks: Array.isArray(l?.tracks) ? l.tracks : [] }))
+            .filter((l): l is FanTrackList => !!l.url)
+        : undefined;
+      handleFanPage(report.fan, lists);
+    }
     sendToUi('browser:page', report);
   });
 

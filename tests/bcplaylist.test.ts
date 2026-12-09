@@ -6,10 +6,14 @@ import {
   checklistRows,
   checklistText,
   entriesFromBandcamp,
+  mergePlaylistTracks,
   playlistOwner,
+  playlistTrackFromJson,
+  tracksInPlayerJson,
   sanitizeBandcampPlaylist,
   sanitizePlaylistLinks
 } from '../src/shared/bcplaylist.ts';
+import { fanTrackLists } from '../src/shared/fantracks.ts';
 import type { BandcampPlaylist, Playlist, Release } from '../src/shared/types.ts';
 
 test('playlist page URLs', () => {
@@ -103,4 +107,45 @@ test('the checklist spells out releases and ticks off what is on Bandcamp', () =
   assert.match(text, /^Dancing & Crying: 2 still to add on Bandcamp \(2 already there\)/);
   assert.match(text, /1\. A - Other Cut \(from LP\)/);
   assert.match(text, /2\. D - every track of "Unread"/);
+});
+
+test('a long playlist is put together from the page, the parts it loaded, and its links', () => {
+  const page = [{ title: 'One', artist: 'A', url: 'https://a.bandcamp.com/track/one', albumUrl: 'https://a.bandcamp.com/album/lp' }];
+  const player = [
+    { title: 'One', artist: 'A', url: 'https://a.bandcamp.com/track/one', albumUrl: 'https://a.bandcamp.com/album/lp' },
+    { title: 'Two', artist: 'B', url: 'https://b.bandcamp.com/track/two', albumUrl: 'https://b.bandcamp.com/album/ep' }
+  ];
+  // A link only: kept, after the rest; a link for a track already known adds nothing.
+  const links = [{ title: 'Two', url: 'https://b.bandcamp.com/track/two' }, { title: 'Three', url: 'https://c.bandcamp.com/track/three' }];
+  const merged = mergePlaylistTracks(page, player, links);
+  assert.deepEqual(merged.map((t) => t.title), ['One', 'Two', 'Three']);
+  assert.equal(merged[1].albumUrl, 'https://b.bandcamp.com/album/ep', 'the fuller copy of a track wins');
+  // A bare link seen first is filled in by a fuller copy later.
+  const filled = mergePlaylistTracks(links, player);
+  assert.equal(filled[0].artist, 'B');
+  assert.equal(filled[0].albumUrl, 'https://b.bandcamp.com/album/ep');
+
+  const answer = tracksInPlayerJson({ tracklist: { tracks: [{ title: 'Four', artistName: 'D', url: 'https://d.bandcamp.com/track/four', album: { url: 'https://d.bandcamp.com/album/x', title: 'X', artId: 42 }, duration: 99 }], nextCursor: null } })!;
+  assert.equal(answer.nextCursor, undefined, "no cursor means the last part");
+  const t = playlistTrackFromJson(answer.tracks[0], (u) => (typeof u === 'string' ? u : undefined));
+  assert.deepEqual(t, { title: 'Four', artist: 'D', url: 'https://d.bandcamp.com/track/four', albumUrl: 'https://d.bandcamp.com/album/x', albumTitle: 'X', artUrl: 'https://f4.bcbits.com/img/a0000000042_7.jpg', duration: 99 });
+  assert.equal(tracksInPlayerJson({ ok: true }), undefined);
+});
+
+test('track lists from the fan page: its own data, and what it loads as it scrolls', () => {
+  const canonical = (u: unknown) => (typeof u === 'string' ? u.replace(/\?.*$/, '') : undefined);
+  const track = { title: 'One', artist: 'A', track_number: 1, duration: 200 };
+  const fromPage = fanTrackLists(
+    { item_cache: { collection: { a1: { item_url: 'https://a.bandcamp.com/album/lp?x', tralbum_type: 'a', tralbum_id: 1 } } }, tracklists: { collection: { a1: [track] } } },
+    'collection',
+    canonical
+  );
+  assert.deepEqual(fromPage, [{ url: 'https://a.bandcamp.com/album/lp', tracks: [{ title: 'One', artist: 'A', trackNum: 1, duration: 200 }] }]);
+  const fromScroll = fanTrackLists(
+    { items: [{ item_url: 'https://b.bandcamp.com/track/t', tralbum_type: 't', tralbum_id: 7 }, { item_url: 'https://c.bandcamp.com/album/none', tralbum_type: 'a', tralbum_id: 8 }], tracklists: { t7: [track] } },
+    undefined,
+    canonical
+  );
+  assert.deepEqual(fromScroll.map((l) => l.url), ['https://b.bandcamp.com/track/t']);
+  assert.deepEqual(fanTrackLists({ items: [] }, undefined, canonical), []);
 });

@@ -240,6 +240,11 @@ export class LocalLibrary {
     return undefined;
   }
 
+  /** Matched files for a release with their paths, for exporting to DJ software. */
+  tracksFor(releaseUrl: string): LocalTrack[] {
+    return [...(this.matches.get(releaseUrl) ?? [])];
+  }
+
   firstPath(releaseUrl: string): string | undefined {
     return this.matches.get(releaseUrl)?.[0]?.path;
   }

@@ -64,7 +64,8 @@ export interface CampAmpApi {
     remove(id: string): Promise<void>;
     removeEntries(id: string, entryIds: string[]): Promise<void>;
     moveEntry(id: string, entryId: string, toIndex: number): Promise<void>;
-    export(id: string, format?: ExportFormat): Promise<string | undefined>;
+    /** 'dj': the music files on this computer, for Rekordbox, Serato or Traktor. No format: a menu asks. */
+    export(id: string, format?: ExportFormat | 'dj'): Promise<string | undefined>;
     /** Native menu listing playlists or wishlists; resolves to the chosen id (or a new one). */
     choose(kind: PlaylistKind): Promise<string | undefined>;
   };

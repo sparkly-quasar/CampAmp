@@ -10,6 +10,7 @@ import { LOCAL_SCHEME, LocalLibrary } from './local.ts';
 import { Updater } from './updater.ts';
 import { extensionOf } from '../shared/local.ts';
 import { exportPlaylist, parseImport, toLibraryJson } from '../shared/export.ts';
+import { djTracks, toDjM3u8 } from '../shared/djexport.ts';
 import { bandcampPlaylistUrl, playlistOwner, playlistsTabUrl, sanitizeBandcampPlaylist, sanitizePlaylistLinks } from '../shared/bcplaylist.ts';
 import {
   canonicalReleaseUrl,
@@ -403,15 +404,18 @@ function quickSyncOnLaunch(): void {
   setTimeout(() => void quickSync(), 5000);
 }
 
-async function chooseExportFormat(): Promise<ExportFormat | undefined> {
+async function chooseExportFormat(kind: PlaylistKind): Promise<ExportFormat | 'dj' | undefined> {
   if (!mainWindow) return undefined;
   return new Promise((resolve) => {
-    let chosen: ExportFormat | undefined;
-    const option = (label: string, format: ExportFormat): Electron.MenuItemConstructorOptions => ({
+    let chosen: ExportFormat | 'dj' | undefined;
+    const option = (label: string, format: ExportFormat | 'dj'): Electron.MenuItemConstructorOptions => ({
       label,
       click: () => (chosen = format)
     });
     Menu.buildFromTemplate([
+      ...(kind === 'playlist'
+        ? [option('For DJ Software: Rekordbox, Serato, Traktor… (your music files)', 'dj'), { type: 'separator' as const }]
+        : []),
       option('CSV (spreadsheet)', 'csv'),
       option('M3U8 playlist (Bandcamp links)', 'm3u8'),
       option('Text list', 'txt'),
@@ -419,6 +423,50 @@ async function chooseExportFormat(): Promise<ExportFormat | undefined> {
       option('CampAmp JSON (re-importable)', 'json')
     ]).popup({ window: mainWindow, callback: () => setTimeout(() => resolve(chosen), 0) });
   });
+}
+
+/**
+ * An M3U8 of the playlist's music files on this computer, which DJ software
+ * imports as a playlist. Says what had no file, so you know what to download.
+ */
+async function exportForDj(id: string): Promise<string | undefined> {
+  const playlist = store.playlist(id);
+  if (!playlist || !mainWindow) return undefined;
+  const result = djTracks(playlist, store.get().releases, (url) => local.tracksFor(url));
+  if (!result.found.length) {
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      buttons: ['Open Local Files', 'Cancel'],
+      defaultId: 0,
+      message: `None of "${playlist.name}" is on this computer yet`,
+      detail:
+        'DJ software plays your own music files, so CampAmp exports the ones it has matched to your Bandcamp purchases. ' +
+        'Download the releases from Bandcamp, then point CampAmp at the folder they are in (Local files).'
+    });
+    if (response === 0) sendToUi('app:navigate', 'local');
+    return undefined;
+  }
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+    title: `Export "${playlist.name}" for DJ software`,
+    defaultPath: `${safeFileName(playlist.name)}.m3u8`,
+    filters: [{ name: 'M3U8 playlist', extensions: ['m3u8'] }]
+  });
+  if (canceled || !filePath) return undefined;
+  await fs.writeFile(filePath, toDjM3u8(playlist, result), 'utf8');
+  const how =
+    'Import it in Rekordbox (File → Import → Import Playlist), Serato (drag the file onto the crate list) or Traktor (right-click Playlists → Import Playlist).';
+  if (result.missing.length) {
+    const list = result.missing.slice(0, 12).map((m) => `• ${m.artist ? `${m.artist} - ` : ''}${m.title}`);
+    if (result.missing.length > 12) list.push(`…and ${result.missing.length - 12} more (listed at the end of the file)`);
+    await dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      message: `Exported ${result.found.length} tracks. ${result.missing.length} aren't on this computer yet.`,
+      detail: `Download these from Bandcamp and export again to include them:\n\n${list.join('\n')}\n\n${how}`
+    });
+  } else {
+    await dialog.showMessageBox(mainWindow, { type: 'info', message: `Exported all ${result.found.length} tracks.`, detail: how });
+  }
+  return filePath;
 }
 
 function safeFileName(name: string): string {
@@ -548,8 +596,10 @@ function registerUiHandlers(): void {
   handle('playlist:export', async (id: unknown, format?: unknown) => {
     const playlist = typeof id === 'string' ? store.playlist(id) : undefined;
     if (!playlist) return undefined;
-    const fmt = (['csv', 'm3u8', 'json', 'txt', 'html'] as const).find((f) => f === format) ?? (await chooseExportFormat());
+    const fmt =
+      (['csv', 'm3u8', 'json', 'txt', 'html', 'dj'] as const).find((f) => f === format) ?? (await chooseExportFormat(playlist.kind));
     if (!fmt) return undefined;
+    if (fmt === 'dj') return exportForDj(playlist.id);
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow!, {
       title: `Export "${playlist.name}"`,
       defaultPath: `${safeFileName(playlist.name)}.${fmt}`,

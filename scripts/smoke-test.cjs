@@ -171,6 +171,44 @@ async function until(fn, label, timeout = 15000) {
     }, 'imported playlist playback', 30000);
     console.log('Playing imported playlist:', await ui.locator('.player-text strong').textContent());
 
+    // 9d. Export for DJ software: the music files on this computer, matched to the playlist's tracks.
+    // Files named the way Bandcamp's downloads are, for four of the five tracks of "Late Night Set".
+    const music = path.join(userData, 'Music');
+    fs.mkdirSync(music, { recursive: true });
+    const wav = Buffer.alloc(44 + 1600);
+    wav.write('RIFF', 0); wav.writeUInt32LE(36 + 1600, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28);
+    wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(1600, 40);
+    const lateEntries = late.entries.map((e) => ({ e, r: lib.releases[e.releaseUrl] }));
+    const written = [];
+    for (const { e, r } of lateEntries.slice(0, 4)) {
+      const name = e.track
+        ? `${r.artist} - ${r.title} - ${String((r.tracks ?? []).findIndex((t) => t.title === e.track.title) + 1 || 1).padStart(2, '0')} ${e.track.title}.wav`
+        : `${r.artist} - ${r.title}.wav`;
+      fs.writeFileSync(path.join(music, name.replace(/[\\/:]/g, ' ')), wav);
+      written.push(name);
+    }
+    await app.evaluate(({ dialog }, folder) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
+      dialog.showMessageBox = async () => ({ response: 1 });
+    }, music);
+    await ui.evaluate(() => window.campamp.local.addFolder());
+    await until(async () => {
+      const state = await ui.evaluate(() => window.campamp.local.state());
+      return late.entries.slice(0, 4).every((e) => state.downloaded[e.releaseUrl]);
+    }, 'downloads matched to the playlist', 30000);
+    const djOut = path.join(userData, 'dj');
+    await app.evaluate(({ dialog }, out) => {
+      dialog.showSaveDialog = async (_w, o) => ({ canceled: false, filePath: `${out}.${o.filters[0].extensions[0]}` });
+    }, djOut);
+    const djFile = await ui.evaluate((id) => window.campamp.playlists.export(id, 'dj'), late.id);
+    const djText = fs.readFileSync(djFile, 'utf8');
+    const djPaths = djText.split('\n').filter((l) => l && !l.startsWith('#'));
+    assert.equal(djPaths.length, 4, 'a file per track on this computer');
+    assert.ok(djPaths.every((p) => p.startsWith(music) && fs.existsSync(p)), 'paths are the real files');
+    assert.match(djText, /# Not on this computer yet \(1\)/);
+    console.log('DJ export:', djPaths.length, 'files,', 'one listed as still to download');
+
     // 10. A playlist from the collection; music you don't own is refused.
     await ui.click('.nav-item:has-text("Collection")');
     await ui.waitForSelector('.grid .tile');

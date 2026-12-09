@@ -146,6 +146,11 @@ about you or your library is sent.
   seek, volume and OS media keys. Playing something you saved earlier reads its
   page again in the background (one page, on your click) because Bandcamp's
   stream links expire.
+- **Export for DJ software**: on a playlist, *Export → For DJ Software* writes
+  an M3U8 of the music files on this computer that CampAmp matched to its
+  tracks (see Local files), which Rekordbox, Serato and Traktor import as a
+  playlist. Tracks with no file yet are listed when you export, and as comments
+  at the end of the file, so you know what to download.
 - **Export**: CSV (spreadsheets, with prices), M3U8 (Bandcamp links with
   `#EXTINF` lines), a plain text list (wishlists add a `Buy:` link per line), an
   HTML shopping list, and CampAmp JSON that imports back in. **Back up** writes
@@ -286,5 +291,5 @@ API. Payment details are only ever typed into Bandcamp's or PayPal's own pages.
 ## Roadmap
 
 - BPM and key analysis (on previews or on purchased downloads)
-- Rekordbox / Serato / Traktor export for purchased files
+- Rekordbox XML / Traktor NML export, to carry more than a track list (with BPM, key and cues once there are any)
 - Notes and ratings on releases; smart playlists from saved queries

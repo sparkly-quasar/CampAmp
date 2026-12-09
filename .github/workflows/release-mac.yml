@@ -1,0 +1,56 @@
+# Builds the Apple Silicon Mac app when a version tag (v0.1.2, ...) is pushed,
+# and attaches it to a draft release with that version's notes. Check the draft,
+# then publish it: CampAmp's updater only sees published releases.
+#
+# The build has an ad-hoc signature (dist:mac:unsigned), like earlier releases,
+# until there is an Apple Developer ID to sign and notarize with.
+
+name: Release (Mac)
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    # Apple Silicon runner, so the build is arm64 like earlier releases.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: The tag matches package.json
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME doesn't match package.json ($version)"; exit 1
+          fi
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+      - name: Build
+        run: npm run dist:mac:unsigned -- --arm64 --publish never
+
+      - name: Draft the release with the builds and their checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          notes="docs/release-notes-${version}.md"
+          [ -f "$notes" ] || { echo "Missing $notes"; exit 1; }
+          cd release
+          dmg="CampAmp-${version}-arm64.dmg"
+          zip="CampAmp-${version}-arm64-mac.zip"
+          ls -l "$dmg" "$zip"
+          { cat "../$notes"; printf '\n## Checksums (SHA-256)\n\n```\n'; shasum -a 256 "$dmg" "$zip"; printf '```\n'; } > notes.md
+          gh release create "$GITHUB_REF_NAME" "$dmg" "$zip" \
+            --title "CampAmp ${version}" --notes-file notes.md --prerelease --draft --verify-tag

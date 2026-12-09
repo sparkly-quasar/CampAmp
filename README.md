@@ -228,7 +228,11 @@ npm run dist:win            # NSIS installer
 npm run dist:linux          # AppImage and .deb
 ```
 
-Installers land in `release/`. Releases so far use `dist:mac:unsigned`: an
+Installers land in `release/`. To release, bump the version in
+`package.json`, add `docs/release-notes-<version>.md`, and push a tag
+`v<version>`: GitHub Actions builds the Apple Silicon app on a Mac runner and
+drafts a pre-release with the `.dmg`, the `.zip` and their checksums. Publish
+the draft to make it visible to CampAmp's updater. Releases so far use `dist:mac:unsigned`: an
 ad-hoc signature (and no hardened runtime, which an ad-hoc signature can't
 satisfy) gets the normal "Open Anyway" path in macOS instead of "damaged". For a public release you will want code signing
 (an Apple Developer ID with notarization, and a Windows code-signing

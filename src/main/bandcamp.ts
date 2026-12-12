@@ -236,7 +236,7 @@ export class BackgroundReader {
 
   /** Load a purchase's download page (your link to it, from your collection); resolves to its formats. */
   async readDownloadPage(url: string, timeoutMs = 30000): Promise<DownloadPage | undefined> {
-    return (await this.load(url, (r) => !!r.download?.items.length, timeoutMs))?.download;
+    return (await this.load(url, (r) => !!r.download && (r.download.items.length > 0 || !!r.download.unverified), timeoutMs))?.download;
   }
 
   /**

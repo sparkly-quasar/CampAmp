@@ -14,11 +14,9 @@ import {
   cleanDownloadLink,
   downloadFileName,
   isDownloadFormat,
-  parseStatDownload,
   pickDownloadItem,
   pickFormat,
   releaseFolderParts,
-  statDownloadUrl,
   zipEntryName,
   type DownloadFormat,
   type DownloadJob,
@@ -55,8 +53,13 @@ export interface DownloaderOptions {
   sanitizeOptions: SanitizeOptions;
 }
 
-/** Between releases: about the pace of someone clicking through their downloads. */
+/** Between releases: about the pace of someone clicking through their downloads. Longer after Bandcamp says "slow down". */
 const PAUSE_MS = 2500;
+const MAX_PAUSE_MS = 2 * 60 * 1000;
+/** A saved file smaller than this is an error page or a cut-off download, not music (Batchcamp uses the same floor). */
+const MIN_FILE_BYTES = 64 * 1024;
+/** How long Bandcamp may take to encode a format before CampAmp gives up on that release for now. */
+const ENCODING_DEADLINE_MS = 3 * 60 * 1000;
 const MAX_UNZIPPED_BYTES = 64 * 1024 ** 3;
 const STOPPED = 'Stopped';
 const ACTIVE = new Set(['waiting', 'opening', 'preparing', 'downloading', 'unpacking']);
@@ -86,6 +89,7 @@ export class Downloader {
   private abandoned = new Set<string>();
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
   private lastProgress = 0;
+  private pause = PAUSE_MS;
 
   constructor(private readonly options: DownloaderOptions) {}
 
@@ -251,7 +255,7 @@ export class Downloader {
           job.received = job.total = undefined;
         }
         this.changed(false);
-        if (!this.stopping && this.jobs.some((j) => j.status === 'waiting')) await sleep(PAUSE_MS);
+        if (!this.stopping && this.jobs.some((j) => j.status === 'waiting')) await sleep(this.pause);
       }
     } finally {
       this.running = false;
@@ -274,26 +278,49 @@ export class Downloader {
     if (!link) throw new Error('No download link yet. Sync your collection while signed in to Bandcamp, then try again.');
 
     this.step(job, { status: 'opening', error: undefined });
-    const page = await this.options.readPage(link);
+    let page = await this.options.readPage(link);
+    if (!page) {
+      // Often Bandcamp asking for a slower pace: wait, then try the page once more.
+      this.slowDown();
+      await sleep(20_000);
+      this.step(job, {});
+      page = await this.options.readPage(link);
+    }
     if (!page) {
       throw new Error("Bandcamp's download page didn't open. Sign in to Bandcamp in Dig (and pass any check it shows), then retry.");
     }
     const item = pickDownloadItem(page, release);
     const format = item && pickFormat(item, this.format);
-    if (!item || !format) throw new Error("Bandcamp offers no download for this yet (a pre-order, say).");
+    if (!item || !format) {
+      throw new Error(
+        page.unverified
+          ? 'Bandcamp holds downloads back until your email address is verified. Verify it (Bandcamp sent you an email), then retry.'
+          : 'Bandcamp offers no download for this yet (a pre-order, say).'
+      );
+    }
 
-    this.step(job, { status: 'preparing', format });
-    const fileUrl = await this.whenReady(item.formats[format]!);
-
+    const fileUrl = item.formats[format]!;
     const size = item.sizes[format];
-    this.step(job, { status: 'downloading', received: 0, total: size ? Math.round(size * 1024 * 1024) : undefined });
     const root = this.folder;
     const incoming = path.join(root, '.campamp-incoming');
     await fs.mkdir(incoming, { recursive: true });
     const tmp = path.join(incoming, `${randomUUID()}.part`);
     try {
-      const got = await this.fetchFile(fileUrl, tmp, job);
-      if (/^text\/html/i.test(got.mime)) throw new Error('Bandcamp sent a web page instead of the music. Try again in a minute.');
+      let got: { mime: string; filename: string } | undefined;
+      for (let attempt = 1; !got; attempt++) {
+        this.step(job, { status: 'preparing', format, received: undefined, total: undefined });
+        await this.whenEncoded(fileUrl);
+        this.step(job, { status: 'downloading', received: 0, total: size ? Math.round(size * 1024 * 1024) : undefined });
+        const saved = await this.fetchFile(fileUrl, tmp, job);
+        const bytes = (await fs.stat(tmp).catch(() => undefined))?.size ?? 0;
+        if (!/^text\/html/i.test(saved.mime) && bytes >= MIN_FILE_BYTES) got = saved;
+        else if (attempt >= 2) throw new Error('Bandcamp sent a web page or an empty file instead of the music. Retry it in a few minutes.');
+        else {
+          this.slowDown();
+          await sleep(10_000);
+        }
+      }
+      this.pause = Math.max(PAUSE_MS, this.pause / 2);
 
       this.step(job, { status: 'unpacking', received: undefined, total: undefined });
       const parts = releaseFolderParts(release);
@@ -326,27 +353,44 @@ export class Downloader {
     }
   }
 
-  /** Ask, as Bandcamp's page does, until the file is prepared; resolves to its address. */
-  private async whenReady(formatUrl: string): Promise<string> {
-    for (let attempt = 0; attempt < 30; attempt++) {
-      const statUrl = statDownloadUrl(formatUrl, Math.floor(Math.random() * 1e9));
-      if (!statUrl) return formatUrl;
-      let text: string;
+  /** Bandcamp asked for a slower pace: wait longer between releases from now on. */
+  private slowDown(): void {
+    this.pause = Math.min(MAX_PAUSE_MS, this.pause * 4);
+  }
+
+  /**
+   * Bandcamp encodes a format the first time someone asks for it, and its file
+   * link answers 503 until it's done. Ask for the first byte, the way Batchcamp
+   * does, until it's ready; 429 means slow down.
+   */
+  private async whenEncoded(fileUrl: string): Promise<void> {
+    const started = Date.now();
+    let wait = 1000;
+    for (;;) {
+      let status: number;
       try {
-        const response = await this.options.session().fetch(statUrl, { credentials: 'include' });
-        text = await response.text();
+        const response = await this.options.session().fetch(fileUrl, { headers: { Range: 'bytes=0-0' }, credentials: 'include' });
+        status = response.status;
+        await response.body?.cancel().catch(() => undefined);
       } catch {
-        // No answer to the question: try the file itself.
-        return formatUrl;
+        // No answer to the question: let the download itself try.
+        return;
       }
-      const result = parseStatDownload(text, this.options.sanitizeOptions);
-      if (!result) return formatUrl;
-      if ('ready' in result) return result.ready;
-      if ('failed' in result) throw new Error(`Bandcamp couldn't prepare the file (${result.failed}).`);
-      await sleep(attempt < 5 ? 2000 : 5000);
+      if (status === 429) {
+        this.slowDown();
+        wait = Math.max(wait, 30_000);
+      } else if (status !== 503) return;
+      if (Date.now() - started > ENCODING_DEADLINE_MS) {
+        throw new Error(
+          status === 429
+            ? 'Bandcamp asked CampAmp to slow down. Retry in a while.'
+            : 'Bandcamp is still preparing this format. Retry it in a few minutes.'
+        );
+      }
+      await sleep(wait);
       if (this.stopping) throw new Error(STOPPED);
+      wait = Math.min(wait * 2, 8000);
     }
-    throw new Error('Bandcamp is taking a long time to prepare this one. Retry it later.');
   }
 
   /** Save one file through the Bandcamp session, as a browser download would. */

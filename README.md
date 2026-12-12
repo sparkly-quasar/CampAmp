@@ -115,15 +115,22 @@ about you or your library is sent.
 - **Download what you bought**: Bandcamp downloads, all in one folder, sorted
   as `Artist/Album` (single tracks in `Artist/Tracks`). In Local files, pick the
   folder (`Music/CampAmp` to start with) and the format (FLAC, AIFF, WAV, ALAC,
-  MP3 320 or V0, AAC, Ogg), then *Download N owned, not on disk*. Collection has
-  a *Download* button for whatever its search is showing, a release's menu has
-  *Download from Bandcamp*, and *File → Download My Collection…* does the lot.
+  MP3 320 or V0, AAC, Ogg), then *Download N owned, not on disk*. In
+  Collection, press **Select** to pick releases (click to pick, Shift-click to
+  pick everything in between, Cmd/Ctrl+A for all shown, *Pick the N not on
+  disk*), then *Download N picked*; picks survive changing the search, and
+  *Play* and *Make playlist* work on them too. Without picks, *Download* takes
+  whatever the search is showing. A release's menu has *Download from
+  Bandcamp*, and *File → Download My Collection…* does the lot.
   It works the way you would by hand: your collection page on Bandcamp has a
   download link per purchase (Sync keeps them, so sign in first), and for each
   release CampAmp opens that download page out of sight, picks the format, waits
-  while Bandcamp prepares the file, saves it through your own sign-in, and
-  unzips it. One release at a time, with a short pause between; you can stop
-  any time. The folder is watched like any other, so downloads show up *On
+  while Bandcamp encodes it (its file link answers 503 until then), saves it
+  through your own sign-in, and unzips it. One release at a time, with a short
+  pause between that grows if Bandcamp asks for a slower pace (429); you can
+  stop any time. A file that comes back as a web page or too small to be music
+  is tried once more. An account whose email address Bandcamp hasn't verified
+  gets no downloads, and CampAmp says so. The folder is watched like any other, so downloads show up *On
   disk*, play from the file and go into DJ exports straight away. If Bandcamp
   doesn't offer the format you picked, the closest one comes instead (lossless
   for lossless). CampAmp only adds files: a file already there with the same
@@ -310,10 +317,12 @@ API. Payment details are only ever typed into Bandcamp's or PayPal's own pages.
   the panel that is just a page you pass like in any browser; the background page
   reader can't show it, so playing a saved release may then fail until you open
   it in Dig once.
-- **Downloads are untested against the live site too.** They follow how
-  Bandcamp's collection page (`redownload_urls`), download page
-  (`digital_items`) and "is it ready" check (`statdownload`) have long worked,
-  but none of that could be checked from here. If downloads fail with "the
+- **Downloads are untested against the live site too.** They read Bandcamp's
+  collection page (`redownload_urls`, and each item's `.redownload-item` link)
+  and download page (`digital_items`), and wait out encoding (503), the same
+  way [Batchcamp](https://github.com/hyphmongo/batchcamp), a Firefox and
+  Chrome extension that bulk-downloads Bandcamp purchases, does; but none of
+  it could be checked against bandcamp.com from here. If downloads fail with "the
   download page didn't open", open your collection in Dig signed in and try
   one; if that works by hand, `src/shared/downloads.ts` needs updating. The
   queue doesn't survive quitting CampAmp: press Download again and it picks up

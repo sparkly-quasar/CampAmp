@@ -3,16 +3,15 @@ import assert from 'node:assert/strict';
 import {
   cleanDownloadLink,
   downloadFileName,
-  downloadItemsFromBlob,
+  downloadPageFromBlob,
   fanDownloadLinks,
   isFileServerUrl,
-  parseStatDownload,
+  parseSizeMb,
   pickDownloadItem,
   pickFormat,
   releaseFolderParts,
   safeName,
   sanitizeDownloadPage,
-  statDownloadUrl,
   zipEntryName
 } from '../src/shared/downloads.ts';
 import { canonicalReleaseUrl } from '../src/shared/sanitize.ts';
@@ -48,14 +47,14 @@ test('download links from the fan page data and from scrolling answers', () => {
 const FLAC = 'https://p4.bcbits.com/download/album/abc/flac/123?id=123&sig=x';
 
 test('a download page is read only from a download page, with files on Bandcamp only', () => {
-  const raw = downloadItemsFromBlob({
+  const raw = downloadPageFromBlob({
     digital_items: [
       {
         title: ' Night  Drive ',
         artist: 'Ostra',
         item_type: 'album',
         downloads: {
-          flac: { url: FLAC, size_mb: '412.3MB' },
+          flac: { url: FLAC, size_mb: '1.5GB' },
           'mp3-320': { url: 'https://evil.example/download/album?x' },
           'made-up': { url: FLAC }
         }
@@ -65,11 +64,28 @@ test('a download page is read only from a download page, with files on Bandcamp 
   const page = sanitizeDownloadPage(raw, LINK);
   assert.deepEqual(page, {
     url: LINK,
-    items: [{ title: 'Night Drive', artist: 'Ostra', kind: 'album', formats: { flac: FLAC }, sizes: { flac: 412.3 } }]
+    items: [{ title: 'Night Drive', artist: 'Ostra', kind: 'album', formats: { flac: FLAC }, sizes: { flac: 1536 } }]
   });
   assert.equal(sanitizeDownloadPage(raw, 'https://bandcamp.com/discover'), undefined, 'not a download page');
+  assert.equal(downloadPageFromBlob({ fan_data: {} }), undefined, 'not download page data');
   assert.equal(isFileServerUrl('http://p4.bcbits.com/x'), false);
   assert.equal(isFileServerUrl('https://popplers5.bandcamp.com/download/album?enc=flac'), true);
+});
+
+test('an unverified account gets no downloads, and says so', () => {
+  const raw = downloadPageFromBlob({ identities: { fan: { verified: false } }, digital_items: [{ title: 'Fog', artist: 'Ostra' }] });
+  const page = sanitizeDownloadPage(raw, LINK)!;
+  assert.equal(page.unverified, true);
+  assert.equal(pickDownloadItem(page, { title: 'Fog', kind: 'album' }), undefined);
+});
+
+test('sizes as Bandcamp writes them', () => {
+  assert.equal(parseSizeMb('412.3MB'), 412.3);
+  assert.equal(parseSizeMb('2GB'), 2048);
+  assert.equal(parseSizeMb('512KB'), 0.5);
+  assert.equal(parseSizeMb('80'), 80);
+  assert.equal(parseSizeMb('n/a'), undefined);
+  assert.equal(parseSizeMb(null), undefined);
 });
 
 test('picking the item and the format', () => {
@@ -87,17 +103,6 @@ test('picking the item and the format', () => {
   assert.equal(pickFormat(item, 'flac'), 'wav', 'lossless asked for: the nearest lossless');
   assert.equal(pickFormat(item, 'mp3-v0'), 'mp3-320', 'lossy asked for: the nearest lossy');
   assert.equal(pickFormat({ title: 'x', formats: {}, sizes: {} }, 'flac'), undefined);
-});
-
-test('waiting for Bandcamp to prepare a file', () => {
-  const stat = statDownloadUrl(FLAC, 7)!;
-  assert.match(stat, /^https:\/\/p4\.bcbits\.com\/statdownload\/album\/abc\/flac\/123\?id=123&sig=x&\.vrs=1&\.rand=7$/);
-  assert.equal(statDownloadUrl('https://p4.bcbits.com/files/x', 1), undefined);
-  const ready = 'https://p4.bcbits.com/download/album/abc/flac/123?ready=1';
-  assert.deepEqual(parseStatDownload(`if (window.Downloads) { Downloads.statResult({"result":"ok","download_url":"${ready}"}) };`), { ready });
-  assert.deepEqual(parseStatDownload('{"result":"err","retry_url":"https://p4.bcbits.com/statdownload/x"}'), { wait: true });
-  assert.equal(parseStatDownload('{"result":"ok","download_url":"https://evil.example/x"}'), undefined, 'only Bandcamp file servers');
-  assert.equal(parseStatDownload('<html>not json</html>'), undefined);
 });
 
 test('folder and file names are safe everywhere', () => {

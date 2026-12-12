@@ -230,8 +230,23 @@ async function until(fn, label, timeout = 15000) {
     const notOnDisk = Object.keys(lib.collection).filter((u) => !onDiskBefore[u]);
     const picks = [...notOnDisk.filter((u) => u.includes('/album/')).slice(0, 2), notOnDisk.find((u) => u.includes('/track/'))];
     await ui.evaluate(() => window.campamp.downloads.setFormat('wav'));
-    const queuedDl = await ui.evaluate((urls) => window.campamp.downloads.queue(urls), picks);
-    assert.equal(queuedDl.queued, 3);
+    // Pick them in Collection: Select, then click; Shift-click picks a range.
+    await ui.click('.nav-item:has-text("Collection")');
+    await ui.fill('.querybar .search-field input', '-is:downloaded');
+    await ui.click('.querybar button:has-text("Select")');
+    await ui.waitForSelector('.select-bar');
+    const tiles = ui.locator('.grid .tile');
+    assert.equal(await tiles.count(), notOnDisk.length);
+    await tiles.nth(0).locator('.tile-select').click();
+    await tiles.nth(3).locator('.tile-select').click({ modifiers: ['Shift'] });
+    await ui.waitForSelector('.select-bar:has-text("4 picked")');
+    await ui.click('.select-bar button:has-text("Clear")');
+    for (const url of picks) await ui.click(`.tile[data-url="${url}"] .tile-select`);
+    await ui.waitForSelector('.select-bar:has-text("3 picked")');
+    snap('12b-picked');
+    await ui.click('.page-header button:has-text("Download 3 picked")');
+    await until(async () => (await ui.evaluate(() => window.campamp.downloads.state())).jobs.length === 3, 'three downloads queued');
+    assert.equal(await ui.locator('.select-bar').count(), 0, 'picking ends once they are queued');
     await ui.click('.nav-item:has-text("Local files")');
     await ui.waitForSelector('.dl-job');
     dl = await until(async () => {

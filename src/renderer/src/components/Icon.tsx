@@ -27,6 +27,8 @@ const paths: Record<string, string> = {
   download: 'M12 4v11M7 10l5 5 5-5M5 20h14',
   upload: 'M12 20V9M7 14l5-5 5 5M5 4h14',
   trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
+  check: 'M5 12.5l4.5 4.5L19 7.5',
+  select: 'M4 4h7v7H4zM5.8 7.6l1.6 1.6 2.6-3M13 5.5h7M13 9.5h5M4 13h7v7H4zM13 14.5h7M13 18.5h5',
   drag: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01'
 };
 
@@ -43,7 +45,7 @@ export function Icon({ name, size = 18, className }: { name: keyof typeof paths 
       viewBox="0 0 24 24"
       fill={isFilled ? 'currentColor' : 'none'}
       stroke={isFilled ? 'none' : 'currentColor'}
-      strokeWidth={name === 'more' || name === 'drag' ? 3 : 1.8}
+      strokeWidth={name === 'more' || name === 'drag' ? 3 : name === 'check' ? 3 : 1.8}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"

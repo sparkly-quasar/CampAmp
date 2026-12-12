@@ -1,11 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import type { FanTab, Playlist, PlaylistEntry, Release } from '../../../shared/types';
 import { playlistRows, priceTotals } from '../../../shared/export';
 import { checkedRows, checklistRows, checklistText } from '../../../shared/bcplaylist';
 import { DIG_PILE_ID } from '../../../shared/types';
 import { filterItems, sortItems, type SortKey } from '../../../shared/query';
 import { Icon } from '../components/Icon';
-import { Art, Empty, QueryBar, ReleaseTile, formatPrice, formatTime, timeAgo, useApp, year } from '../components/common';
+import { Art, Check, Empty, QueryBar, ReleaseTile, formatPrice, formatTime, timeAgo, useApp, year } from '../components/common';
 import { entryItems, player, usePlayer } from '../player';
 
 // ---------- Collection and Wishlist: synced from your fan page ----------
@@ -116,8 +116,60 @@ export function FanView({ tab, initialQuery }: { tab: FanTab; initialQuery?: str
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [releases, query, sort, matchContext, items]
   );
+  // Picking several releases: click to pick one, Shift-click for everything between, like a file list.
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const anchor = useRef<string | undefined>(undefined);
+  const stopSelecting = useCallback(() => {
+    setSelecting(false);
+    setSelected(new Set());
+    anchor.current = undefined;
+  }, []);
+  const toggle = useCallback(
+    (url: string, event: ReactMouseEvent) => {
+      event.preventDefault();
+      setSelected((prev) => {
+        const next = new Set(prev);
+        const from = anchor.current ? shown.findIndex((r) => r.url === anchor.current) : -1;
+        const to = shown.findIndex((r) => r.url === url);
+        if (event.shiftKey && from >= 0 && to >= 0) {
+          // A range takes the state of the release it started from.
+          const on = prev.has(anchor.current!);
+          for (const r of shown.slice(Math.min(from, to), Math.max(from, to) + 1)) {
+            if (on) next.add(r.url);
+            else next.delete(r.url);
+          }
+        } else {
+          if (next.has(url)) next.delete(url);
+          else next.add(url);
+          anchor.current = url;
+        }
+        return next;
+      });
+    },
+    [shown]
+  );
+  useEffect(() => {
+    if (!selecting) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement).closest('input, textarea, select')) return;
+      if (e.key === 'Escape') stopSelecting();
+      if (e.key === 'a' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        setSelected(new Set(shown.map((r) => r.url)));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selecting, shown, stopSelecting]);
+  // What the header's buttons act on: the picked releases (even ones the search now hides), or else what's shown.
+  const picked = useMemo(() => releases.filter((r) => selected.has(r.url)), [releases, selected]);
+  const targets = selected.size ? picked : shown;
+  const hiddenPicked = picked.filter((r) => !shown.includes(r)).length;
   const busy = useMemo(() => new Set(downloads.jobs.filter((j) => j.status !== 'done' && j.status !== 'failed').map((j) => j.url)), [downloads.jobs]);
-  const notOnDisk = tab === 'collection' ? shown.filter((r) => !isDownloaded(r.url) && !busy.has(r.url)) : [];
+  const downloadable = (list: Release[]) => (tab === 'collection' ? list.filter((r) => !isDownloaded(r.url) && !busy.has(r.url)) : []);
+  const notOnDisk = downloadable(targets);
+  const shownNotOnDisk = downloadable(shown);
   const account = library.account;
   if (!account) {
     return (
@@ -134,8 +186,9 @@ export function FanView({ tab, initialQuery }: { tab: FanTab; initialQuery?: str
   const makeList = async () => {
     const kind = isCollection ? 'playlist' : 'wishlist';
     const base = isCollection ? 'From my collection' : 'From my wishlist';
-    const id = await window.campamp.playlists.create(query.trim() ? `${base}: ${query.trim()}`.slice(0, 80) : base, kind);
-    const result = await window.campamp.playlists.addMany(id, shown.map((r) => r.url));
+    const name = selected.size ? `${base}: ${selected.size} picked` : query.trim() ? `${base}: ${query.trim()}`.slice(0, 80) : base;
+    const id = await window.campamp.playlists.create(name, kind);
+    const result = await window.campamp.playlists.addMany(id, targets.map((r) => r.url));
     toast(`Added ${result.added} releases${result.refused ? ` (${result.refused} skipped)` : ''}`);
     go({ name: 'playlist', id });
   };
@@ -174,34 +227,43 @@ export function FanView({ tab, initialQuery }: { tab: FanTab; initialQuery?: str
           )}
           {isCollection && (
             <>
-              <button className="button" disabled={!shown.length} onClick={() => void player.playQueue(queueOf(shown))}>
-                <Icon name="play" size={16} /> Play {shown.length === releases.length ? 'all' : 'these'}
+              <button className="button" disabled={!targets.length} onClick={() => void player.playQueue(queueOf(targets))}>
+                <Icon name="play" size={16} /> Play {selected.size ? `${selected.size} picked` : shown.length === releases.length ? 'all' : 'these'}
               </button>
               <button
                 className="button"
-                disabled={!shown.length}
+                disabled={!targets.length}
                 onClick={() => {
                   if (!player.state.shuffle) player.toggleShuffle();
-                  void player.playQueue(queueOf(shown), Math.floor(Math.random() * shown.length));
+                  void player.playQueue(queueOf(targets), Math.floor(Math.random() * targets.length));
                 }}
               >
                 <Icon name="shuffle" size={16} /> Shuffle
               </button>
             </>
           )}
-          {isCollection && notOnDisk.length > 0 && (
+          {isCollection && (notOnDisk.length > 0 || selected.size > 0) && (
             <button
-              className="button"
-              title="Download the ones not on this computer yet from Bandcamp, sorted by artist and album (see Local files)"
-              onClick={() => void window.campamp.downloads.queue(notOnDisk.map((r) => r.url))}
+              className={`button ${selected.size ? 'primary' : ''}`}
+              disabled={!notOnDisk.length}
+              title={
+                notOnDisk.length
+                  ? 'Download the ones not on this computer yet from Bandcamp, sorted by artist and album (see Local files)'
+                  : 'All picked releases are on this computer already'
+              }
+              onClick={async () => {
+                const result = await window.campamp.downloads.queue(notOnDisk.map((r) => r.url));
+                if (result.queued && selected.size) stopSelecting();
+              }}
             >
-              <Icon name="download" size={16} /> Download {notOnDisk.length === shown.length ? '' : 'these '}
-              {notOnDisk.length}
+              <Icon name="download" size={16} /> Download{' '}
+              {selected.size ? `${notOnDisk.length} picked` : notOnDisk.length === shown.length ? notOnDisk.length : `these ${notOnDisk.length}`}
             </button>
           )}
-          <button className="button primary" disabled={!shown.length} onClick={() => void makeList()}>
+          <button className={`button ${selected.size ? '' : 'primary'}`} disabled={!targets.length} onClick={() => void makeList()}>
             <Icon name={isCollection ? 'list' : 'cart'} size={16} />
-            {isCollection ? 'Make playlist' : 'Make wishlist'} from {shown.length === releases.length ? 'all' : `these ${shown.length}`}
+            {isCollection ? 'Make playlist' : 'Make wishlist'} from{' '}
+            {selected.size ? `${selected.size} picked` : shown.length === releases.length ? 'all' : `these ${shown.length}`}
           </button>
         </div>
       </header>
@@ -214,6 +276,13 @@ export function FanView({ tab, initialQuery }: { tab: FanTab; initialQuery?: str
         sorts={['added', 'newest', 'oldest', 'artist', 'title', ...(isCollection ? [] : (['price'] as SortKey[]))]}
         items={releases}
       >
+        <button
+          className={`button ${selecting ? 'saved' : ''}`}
+          onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
+          title={selecting ? 'Stop picking (Esc)' : 'Pick several releases, to download them or make a playlist (Shift-click picks a range)'}
+        >
+          <Icon name="select" size={16} /> {selecting ? 'Done' : 'Select'}
+        </button>
         <div className="segmented">
           <button className={layout === 'grid' ? 'active' : ''} onClick={() => setLayout('grid')} title="Grid">
             <Icon name="grid" size={16} />
@@ -223,6 +292,30 @@ export function FanView({ tab, initialQuery }: { tab: FanTab; initialQuery?: str
           </button>
         </div>
       </QueryBar>
+      {selecting && (
+        <div className="select-bar">
+          <strong>{selected.size ? `${selected.size} picked` : 'Pick releases'}</strong>
+          <span className="subtle small">
+            {hiddenPicked > 0
+              ? `${hiddenPicked} of them hidden by the search`
+              : 'Click to pick, Shift-click to pick everything in between, Esc when done'}
+          </span>
+          <span className="grow" />
+          <button className="link" onClick={() => setSelected(new Set([...selected, ...shown.map((r) => r.url)]))}>
+            Pick all {shown.length} shown
+          </button>
+          {isCollection && shownNotOnDisk.length > 0 && (
+            <button className="link" onClick={() => setSelected(new Set([...selected, ...shownNotOnDisk.map((r) => r.url)]))}>
+              Pick the {shownNotOnDisk.length} not on disk
+            </button>
+          )}
+          {selected.size > 0 && (
+            <button className="link" onClick={() => setSelected(new Set())}>
+              Clear
+            </button>
+          )}
+        </div>
+      )}
       {!releases.length ? (
         <Empty icon={isCollection ? 'library' : 'cart'} title={running ? 'Loading…' : isCollection ? 'No releases yet' : 'Your wishlist is empty'}>
           {running ? 'Releases appear as your fan page loads in Dig.' : 'Press Sync to load them from your Bandcamp fan page.'}
@@ -230,11 +323,15 @@ export function FanView({ tab, initialQuery }: { tab: FanTab; initialQuery?: str
       ) : layout === 'grid' ? (
         <div className="grid">
           {shown.map((r) => (
-            <ReleaseTile key={r.url} release={r} />
+            <ReleaseTile
+              key={r.url}
+              release={r}
+              selection={selecting ? { selected: selected.has(r.url), onToggle: (e) => toggle(r.url, e) } : undefined}
+            />
           ))}
         </div>
       ) : (
-        <ReleaseTable releases={shown} />
+        <ReleaseTable releases={shown} selection={selecting ? { isSelected: (url) => selected.has(url), onToggle: toggle } : undefined} />
       )}
       <footer className="page-footer">
         <button className="link" onClick={() => void window.campamp.library.import()}>
@@ -251,11 +348,19 @@ export function FanView({ tab, initialQuery }: { tab: FanTab; initialQuery?: str
   );
 }
 
-function ReleaseTable({ releases }: { releases: Release[] }) {
+function ReleaseTable({
+  releases,
+  selection
+}: {
+  releases: Release[];
+  selection?: { isSelected(url: string): boolean; onToggle(url: string, event: ReactMouseEvent): void };
+}) {
   const { openInDig, isOwned } = useApp();
+  const cols = `release-cols ${selection ? 'selecting' : ''}`;
   return (
     <div className="table">
-      <div className="table-head release-cols">
+      <div className={`table-head ${cols}`}>
+        {selection && <span />}
         <span />
         <span>Title</span>
         <span>Label</span>
@@ -267,16 +372,31 @@ function ReleaseTable({ releases }: { releases: Release[] }) {
       {releases.map((r) => (
         <div
           key={r.url}
-          className="table-row release-cols"
-          onDoubleClick={() => void player.playQueue(entryItems({ id: '', releaseUrl: r.url, addedAt: 0 }, { [r.url]: r }))}
+          className={`table-row ${cols} ${selection?.isSelected(r.url) ? 'selected' : ''}`}
+          data-url={r.url}
+          onClick={(e) => {
+            if (selection && !(e.target as HTMLElement).closest('button')) selection.onToggle(r.url, e);
+          }}
+          onDoubleClick={() => !selection && void player.playQueue(entryItems({ id: '', releaseUrl: r.url, addedAt: 0 }, { [r.url]: r }))}
           onContextMenu={(e) => {
             e.preventDefault();
             void window.campamp.menu.releaseActions(r);
           }}
         >
+          {selection && (
+            <button
+              className="row-check"
+              role="checkbox"
+              aria-checked={selection.isSelected(r.url)}
+              title="Pick (Shift-click for a range)"
+              onClick={(e) => selection.onToggle(r.url, e)}
+            >
+              <Check on={selection.isSelected(r.url)} />
+            </button>
+          )}
           <Art src={r.artUrl} title={r.title} size={40} />
           <span className="cell-title">
-            <button onClick={() => openInDig(r.url)}>{r.title}</button>
+            <button onClick={(e) => (selection ? selection.onToggle(r.url, e) : openInDig(r.url))}>{r.title}</button>
             <span>{r.artist}</span>
           </span>
           <span className="cell-dim">{r.label ?? ''}</span>

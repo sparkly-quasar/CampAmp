@@ -8,7 +8,7 @@
 import { ipcRenderer } from 'electron';
 import { playlistTrackFromJson } from '../shared/bcplaylist.ts';
 import { fanTrackLists } from '../shared/fantracks.ts';
-import { downloadItemsFromBlob, fanDownloadLinks } from '../shared/downloads.ts';
+import { downloadPageFromBlob, fanDownloadLinks } from '../shared/downloads.ts';
 
 type Kind = 'album' | 'track';
 
@@ -358,10 +358,10 @@ function fanDownloadLinksOnPage(blob: any): ReturnType<typeof fanDownloadLinks> 
 // ---------- a download page (bandcamp.com/download?…) ----------
 
 /** The formats and their links on a purchase's download page. */
-function readDownloadPage(): unknown[] | undefined {
+function readDownloadPage(): ReturnType<typeof downloadPageFromBlob> {
   if (!isBandcampHost() || location.pathname.replace(/\/+$/, '') !== '/download') return undefined;
-  const items = downloadItemsFromBlob(pageData());
-  return items.length ? items : undefined;
+  const page = downloadPageFromBlob(pageData());
+  return page && (page.items.length || page.unverified) ? page : undefined;
 }
 
 // ---------- playlists on Bandcamp ----------
@@ -672,7 +672,7 @@ function report(force = false): void {
     (bandcampPlaylist?.linkedTracks as unknown[])?.length,
     links.length,
     fan?.downloadLinks?.length,
-    download?.length,
+    download?.items.length,
     payload.signedInAs
   ]);
   if (force || signature !== lastSignature) {

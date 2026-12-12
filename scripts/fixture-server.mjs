@@ -364,17 +364,8 @@ function downloadPage(rel) {
 <select>${Object.values(FORMATS).map((f) => `<option>${f}</option>`).join('')}</select>`);
 }
 
-/** Bandcamp prepares a file before handing it over: albums say "not yet" the first time they're asked. */
-const asked = new Set();
-function statDownload(kind, id, enc) {
-  const key = `${kind}-${id}-${enc}`;
-  const ready = kind === 'track' || asked.has(key);
-  asked.add(key);
-  const body = ready
-    ? { result: 'ok', download_url: `${ORIGIN}/file/${kind}/${id}.${kind === 'album' ? 'zip' : 'wav'}?enc=${enc}` }
-    : { result: 'err', retry_url: `${ORIGIN}/statdownload/${kind}?id=${id}&enc=${enc}` };
-  return `if ( window.Downloads ) { Downloads.statResult ( ${JSON.stringify(body)} ) };`;
-}
+/** Bandcamp encodes a format the first time it's asked for: until then its link answers 503. Albums here do that once. */
+const encoded = new Set();
 
 const CRC = Array.from({ length: 256 }, (_, n) => {
   let c = n;
@@ -501,13 +492,21 @@ http
       const rel = FAN.collection.find((r) => saleId(r) === Number(url.searchParams.get('sitem_id')));
       return rel ? send(200, 'text/html; charset=utf-8', downloadPage(rel)) : send(404, 'text/plain', 'Not found');
     }
-    if ((m = /^\/statdownload\/(album|track)$/.exec(url.pathname))) {
-      return send(200, 'text/javascript', statDownload(m[1], Number(url.searchParams.get('id')), url.searchParams.get('enc')));
-    }
-    if ((m = /^\/(?:download\/(album|track)|file\/(album|track)\/(\d+)\.(?:zip|wav))$/.exec(url.pathname))) {
-      const file = downloadFile(m[1] ?? m[2], Number(m[3] ?? url.searchParams.get('id')), url.searchParams.get('enc'));
+    if ((m = /^\/download\/(album|track)$/.exec(url.pathname))) {
+      const enc = url.searchParams.get('enc');
+      const file = downloadFile(m[1], Number(url.searchParams.get('id')), enc);
       if (!file) return send(404, 'text/plain', 'Not found');
-      res.writeHead(200, { 'Content-Type': file.type, 'Content-Length': file.body.length, 'Content-Disposition': `attachment; filename="${file.name}"` });
+      const key = `${m[1]}-${url.searchParams.get('id')}-${enc}`;
+      if (m[1] === 'album' && !encoded.has(key)) {
+        encoded.add(key);
+        return send(503, 'text/html; charset=utf-8', page('Preparing (fixture)', '<p>Still encoding</p>'));
+      }
+      const headers = { 'Content-Type': file.type, 'Content-Disposition': `attachment; filename="${file.name}"`, 'Accept-Ranges': 'bytes' };
+      if (/^bytes=0-0$/.test(req.headers.range ?? '')) {
+        res.writeHead(206, { ...headers, 'Content-Length': 1, 'Content-Range': `bytes 0-0/${file.body.length}` });
+        return res.end(file.body.subarray(0, 1));
+      }
+      res.writeHead(200, { ...headers, 'Content-Length': file.body.length });
       return res.end(file.body);
     }
     if ((m = /^\/(fan-user)\/playlists\/?$/.exec(url.pathname))) return html(playlistsTab(m[1]));

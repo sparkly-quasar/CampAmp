@@ -9,8 +9,13 @@
 //   scrolling:      { items: [item], redownload_urls: { <sale key>: link } }
 //   item:           { item_url | tralbum_url, sale_item_type: 'p', sale_item_id }
 //   link:           https://bandcamp.com/download?from=collection&payment_id=…&sig=…&sitem_id=…
-//   download page:  #pagedata[data-blob] → { digital_items: [{ title, artist, item_type, downloads: { flac: { url, size_mb } } }] }
-//   format url:     https://p4.bcbits.com/download/album/…  (statdownload/… says when the file is ready)
+//   download page:  #pagedata[data-blob] → { identities: { fan: { verified } },
+//                     digital_items: [{ title, artist, item_type, downloads: { flac: { url, size_mb: '412.3MB' } } }] }
+//   format url:     answers 503 while Bandcamp is still encoding that format, then hands the file over
+//
+// The same shapes Batchcamp (github.com/hyphmongo/batchcamp, a browser
+// extension that bulk-downloads Bandcamp purchases) works with, which is the
+// best check on them short of the live site.
 
 import type { Release } from './types.ts';
 import type { SanitizeOptions } from './sanitize.ts';
@@ -142,21 +147,35 @@ export interface DownloadPage {
   /** The download page's own address. */
   url: string;
   items: DownloadItem[];
+  /** Bandcamp holds downloads back until the fan's email address is verified. */
+  unverified?: boolean;
+}
+
+const UNIT_TO_MB: Record<string, number> = { kb: 1 / 1024, mb: 1, gb: 1024, tb: 1024 * 1024 };
+
+/** Bandcamp's size text ("412.3MB", "1.2GB") in MB. */
+export function parseSizeMb(text: unknown): number | undefined {
+  if (typeof text !== 'string' && typeof text !== 'number') return undefined;
+  const value = parseFloat(String(text));
+  if (!Number.isFinite(value)) return undefined;
+  const unit = /([kmgt]b)\s*$/i.exec(String(text))?.[1]?.toLowerCase() ?? 'mb';
+  return value * UNIT_TO_MB[unit];
 }
 
 /** What the preload sends for a download page: the page's own data, lightly shaped. Unchecked. */
-export function downloadItemsFromBlob(blob: any): unknown[] {
-  const items = Array.isArray(blob?.digital_items) ? blob.digital_items : [];
-  return items.slice(0, 50).map((item: any) => {
+export function downloadPageFromBlob(blob: any): { items: unknown[]; unverified: boolean } | undefined {
+  if (!Array.isArray(blob?.digital_items)) return undefined;
+  const items = blob.digital_items.slice(0, 50).map((item: any) => {
     const downloads = item?.downloads && typeof item.downloads === 'object' ? item.downloads : {};
     return {
       title: item?.title,
       artist: item?.artist,
       kind: item?.item_type ?? item?.type,
       formats: Object.fromEntries(Object.entries<any>(downloads).map(([key, d]) => [key, d?.url])),
-      sizes: Object.fromEntries(Object.entries<any>(downloads).map(([key, d]) => [key, parseFloat(String(d?.size_mb ?? ''))]))
+      sizes: Object.fromEntries(Object.entries<any>(downloads).map(([key, d]) => [key, parseSizeMb(d?.size_mb)]))
     };
   });
+  return { items, unverified: blob?.identities?.fan?.verified === false };
 }
 
 /** Bandcamp's own servers for the files (bandcamp.com, *.bandcamp.com, *.bcbits.com), https only. */
@@ -171,9 +190,10 @@ export function isFileServerUrl(raw: unknown, options?: SanitizeOptions): raw is
 
 /** Only accepted when the report's page really is a download page. */
 export function sanitizeDownloadPage(input: unknown, pageUrl: string, options?: SanitizeOptions): DownloadPage | undefined {
-  if (!cleanDownloadLink(pageUrl, options) || !Array.isArray(input)) return undefined;
+  const rawItems = (input as { items?: unknown } | undefined)?.items;
+  if (!cleanDownloadLink(pageUrl, options) || !Array.isArray(rawItems)) return undefined;
   const items: DownloadItem[] = [];
-  for (const raw of input.slice(0, 50)) {
+  for (const raw of rawItems.slice(0, 50)) {
     if (!raw || typeof raw !== 'object') continue;
     const r = raw as Record<string, unknown>;
     const title = typeof r.title === 'string' ? r.title.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
@@ -192,7 +212,9 @@ export function sanitizeDownloadPage(input: unknown, pageUrl: string, options?: 
     }
     items.push(item);
   }
-  return { url: pageUrl, items };
+  const page: DownloadPage = { url: pageUrl, items };
+  if ((input as { unverified?: unknown }).unverified === true) page.unverified = true;
+  return page;
 }
 
 const fold = (text: string | undefined) =>
@@ -218,43 +240,6 @@ export function pickFormat(item: DownloadItem, wanted: DownloadFormat): Download
     ? [wanted, ...lossless, 'mp3-320', 'mp3-v0', 'aac-hi', 'vorbis']
     : [wanted, 'mp3-320', 'mp3-v0', 'aac-hi', 'vorbis', ...lossless];
   return order.find((f) => item.formats[f]);
-}
-
-// ---------- waiting for Bandcamp to prepare the file ----------
-
-/** Where Bandcamp's page asks whether a file is ready: /download/… becomes /statdownload/…. */
-export function statDownloadUrl(formatUrl: string, rand: number): string | undefined {
-  const url = parseUrl(formatUrl);
-  if (!url || !url.pathname.startsWith('/download/')) return undefined;
-  url.pathname = url.pathname.replace(/^\/download\//, '/statdownload/');
-  url.searchParams.set('.vrs', '1');
-  url.searchParams.set('.rand', String(rand));
-  return url.href;
-}
-
-export type StatResult = { ready: string } | { wait: true } | { failed: string };
-
-/**
- * The answer to a statdownload request. Bandcamp wraps its JSON in a script
- * call, so this reads the object out of whatever is around it.
- */
-export function parseStatDownload(text: string, options?: SanitizeOptions): StatResult | undefined {
-  if (text.length > 100_000) return undefined;
-  // The object starts at the first `{"`; the script around it has braces of its own.
-  const start = text.search(/\{\s*"/);
-  if (start < 0) return undefined;
-  let data: any;
-  for (let end = text.lastIndexOf('}'); end > start && data === undefined; end = text.lastIndexOf('}', end - 1)) {
-    try {
-      data = JSON.parse(text.slice(start, end + 1));
-    } catch {
-      /* a brace of the script's: try the one before */
-    }
-  }
-  if (data?.result === 'ok' && isFileServerUrl(data.download_url, options)) return { ready: data.download_url };
-  if (data?.retry_url || data?.result === 'err' || data?.result === 'retry') return { wait: true };
-  if (typeof data?.errortype === 'string') return { failed: data.errortype };
-  return undefined;
 }
 
 // ---------- sorting files on disk ----------

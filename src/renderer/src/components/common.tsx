@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import type { Card, Library, Release, SyncState } from '../../../shared/types';
 import type { LocalState } from '../../../shared/local';
 import type { DownloadState } from '../../../shared/downloads';
@@ -202,7 +202,17 @@ export function QueryBar({
 }
 
 /** A release tile for grids. */
-export function ReleaseTile({ release, badge }: { release: Release | Card; badge?: ReactNode }) {
+/** Picking several releases at once: whether this one is picked, and what a click on it does. */
+export interface TileSelection {
+  selected: boolean;
+  onToggle(event: ReactMouseEvent): void;
+}
+
+export function Check({ on }: { on: boolean }) {
+  return <span className={`check ${on ? 'on' : ''}`}>{on && <Icon name="check" size={14} />}</span>;
+}
+
+export function ReleaseTile({ release, badge, selection }: { release: Release | Card; badge?: ReactNode; selection?: TileSelection }) {
   const { openInDig, isOwned, isDownloaded } = useApp();
   const owned = isOwned(release.url);
   const onDisk = isDownloaded(release.url);
@@ -214,7 +224,8 @@ export function ReleaseTile({ release, badge }: { release: Release | Card; badge
   };
   return (
     <div
-      className="tile"
+      className={`tile ${selection ? 'selectable' : ''} ${selection?.selected ? 'selected' : ''}`}
+      data-url={release.url}
       onContextMenu={(e) => {
         e.preventDefault();
         void window.campamp.menu.releaseActions(release);
@@ -222,6 +233,17 @@ export function ReleaseTile({ release, badge }: { release: Release | Card; badge
     >
       <div className="tile-art">
         <Art src={release.artUrl} title={release.title} />
+        {selection && (
+          <button
+            className="tile-select"
+            role="checkbox"
+            aria-checked={selection.selected}
+            title={`${selection.selected ? 'Unselect' : 'Select'} "${release.title}" (Shift-click for a range)`}
+            onClick={selection.onToggle}
+          >
+            <Check on={selection.selected} />
+          </button>
+        )}
         <button className="tile-play" onClick={play} title="Play">
           <Icon name="play" size={22} />
         </button>
@@ -237,7 +259,11 @@ export function ReleaseTile({ release, badge }: { release: Release | Card; badge
         {!owned && onDisk && <span className="tile-badge disk">On disk</span>}
         {badge}
       </div>
-      <button className="tile-title" onClick={() => openInDig(release.url)} title={`Open "${release.title}" in Dig`}>
+      <button
+        className="tile-title"
+        onClick={(e) => (selection ? selection.onToggle(e) : openInDig(release.url))}
+        title={selection ? undefined : `Open "${release.title}" in Dig`}
+      >
         {release.title}
       </button>
       <div className="tile-artist">{release.artist}</div>

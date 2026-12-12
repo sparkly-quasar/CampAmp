@@ -5,6 +5,7 @@
 import { BrowserWindow, Menu, WebContentsView, clipboard, session, shell, type WebContents } from 'electron';
 import type { BandcampPlaylist, BandcampPlaylistLink, BrowserState, FanPage, FanTab, PageReport, Rect, Release } from '../shared/types.ts';
 import { canonicalReleaseUrl } from '../shared/sanitize.ts';
+import type { DownloadPage } from '../shared/downloads.ts';
 
 export const BANDCAMP_PARTITION = 'persist:bandcamp';
 
@@ -181,6 +182,7 @@ export class BandcampPanel {
  * Opens a release page out of sight, in the same Bandcamp session, when the
  * user presses play on something saved: Bandcamp's preview links expire, so
  * the page is read again for fresh ones. One page per click, never in bulk.
+ * Downloads use it too, one purchase's download page at a time.
  */
 export class BackgroundReader {
   private window: BrowserWindow | undefined;
@@ -230,6 +232,11 @@ export class BackgroundReader {
   /** Load a playlist page on Bandcamp; resolves to its tracks, or undefined after the timeout. */
   async readPlaylist(url: string, timeoutMs = 25000): Promise<BandcampPlaylist | undefined> {
     return (await this.load(url, (r) => !!r.bandcampPlaylist, timeoutMs))?.bandcampPlaylist;
+  }
+
+  /** Load a purchase's download page (your link to it, from your collection); resolves to its formats. */
+  async readDownloadPage(url: string, timeoutMs = 30000): Promise<DownloadPage | undefined> {
+    return (await this.load(url, (r) => !!r.download?.items.length, timeoutMs))?.download;
   }
 
   /**

@@ -1797,3 +1797,109 @@ input[type='range']:disabled {
 .bc-row.done .bc-title {
   color: var(--muted);
 }
+
+/* ---------- downloads from Bandcamp ---------- */
+
+.dl-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 8px 0 28px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.dl-settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  align-items: center;
+}
+.dl-folder {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1 1 420px;
+  min-width: 0;
+}
+.dl-folder > svg {
+  color: var(--muted);
+  flex: none;
+}
+.dl-folder .grow,
+.dl-job .grow {
+  flex: 1;
+  min-width: 0;
+}
+.dl-folder strong,
+.dl-job strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dl-folder small,
+.dl-job small {
+  display: block;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dl-format {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.dl-format small {
+  max-width: 320px;
+}
+.dl-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.dl-hint {
+  margin: 0;
+}
+.dl-jobs {
+  display: flex;
+  flex-direction: column;
+  max-height: 360px;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+}
+.dl-job {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--line);
+}
+.dl-job.waiting {
+  opacity: 0.55;
+}
+.dl-job .error {
+  color: var(--danger);
+  white-space: normal;
+}
+.dl-job.failed small {
+  white-space: normal;
+}
+.dl-bar {
+  height: 4px;
+  margin-top: 6px;
+  border-radius: 999px;
+  background: var(--panel-3);
+  overflow: hidden;
+}
+.dl-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.3s;
+}

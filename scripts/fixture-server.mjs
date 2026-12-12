@@ -159,12 +159,21 @@ function fanTracklist(rel) {
   return rel.tracks.map((t, n) => ({ id: rel.i * 100 + n, title: t.title, artist: rel.artist, track_number: n + 1, duration: t.duration }));
 }
 
-/** The next items of a fan page, as its scripts fetch them: { items, tracklists }. */
+/** A purchase's download link, as your own collection page gives it (sale item p<5000+i>). */
+const saleId = (rel) => 5000 + rel.i;
+const downloadLink = (rel) => `${ORIGIN}/download?from=collection&payment_id=${7000 + rel.i}&sig=s${rel.i}&sitem_id=${saleId(rel)}`;
+const redownloadUrls = (items) => Object.fromEntries(items.map((r) => [`p${saleId(r)}`, downloadLink(r)]));
+
+/** The next items of a fan page, as its scripts fetch them: { items, tracklists, redownload_urls }. */
 function fanItemsPart(tab, offset) {
   const items = FAN[tab].slice(offset, offset + BATCH);
   return {
-    items: items.map((r) => ({ item_url: `${ORIGIN}${pathOf(r)}`, tralbum_type: r.kind[0], tralbum_id: r.i, item_title: r.title, band_name: r.artist })),
+    items: items.map((r) => ({
+      item_url: `${ORIGIN}${pathOf(r)}`, tralbum_type: r.kind[0], tralbum_id: r.i, item_title: r.title, band_name: r.artist,
+      sale_item_type: 'p', sale_item_id: saleId(r)
+    })),
     tracklists: Object.fromEntries(items.map((r) => [`${r.kind[0]}${r.i}`, fanTracklist(r)])),
+    ...(tab === 'collection' ? { redownload_urls: redownloadUrls(items) } : {}),
     more_available: offset + BATCH < FAN[tab].length
   };
 }
@@ -187,7 +196,11 @@ function fanPage(username, tab, own, signedIn) {
   const blob = {
     fan_data: { username, name: 'Fixture Fan', is_own_page: own },
     ...(signedIn ? { identities: { fan: { username: signedIn } } } : {}),
-    collection_data: { item_count: FAN.collection.length, batch_size: BATCH },
+    collection_data: {
+      item_count: FAN.collection.length,
+      batch_size: BATCH,
+      ...(own && tab === 'collection' ? { redownload_urls: redownloadUrls(list.slice(0, BATCH)) } : {})
+    },
     wishlist_data: { item_count: FAN.wishlist.length, batch_size: BATCH },
     tracklists: { [tab]: Object.fromEntries(list.slice(0, BATCH).map((r) => [`${r.kind[0]}${r.i}`, fanTracklist(r)])) },
     item_cache: {
@@ -197,6 +210,8 @@ function fanPage(username, tab, own, signedIn) {
           {
             tralbum_type: r.kind[0],
             tralbum_id: r.i,
+            sale_item_type: 'p',
+            sale_item_id: saleId(r),
             item_url: `${ORIGIN}${pathOf(r)}`,
             item_title: r.title,
             band_name: r.artist,
@@ -334,6 +349,82 @@ function playlistsTab(username) {
 <script>setTimeout(() => { document.getElementById('playlists').innerHTML = ${JSON.stringify(items)}; }, 400);</script>`);
 }
 
+// ---------- downloads of what you bought ----------
+
+const FORMATS = { flac: 'FLAC', 'mp3-320': 'MP3 320', wav: 'WAV' };
+
+/** A purchase's download page: #pagedata → digital_items with a link per format, like Bandcamp's. */
+function downloadPage(rel) {
+  const downloads = Object.fromEntries(
+    Object.keys(FORMATS).map((enc) => [enc, { url: `${ORIGIN}/download/${rel.kind}?enc=${enc}&id=${rel.i}&sig=f${rel.i}`, size_mb: `${(rel.tracks.length * 0.3).toFixed(1)}MB` }])
+  );
+  const blob = { digital_items: [{ title: rel.title, artist: rel.artist, item_type: rel.kind, downloads }] };
+  return page(`Download ${rel.title} (fixture)`, `<div id="pagedata" data-blob="${esc(JSON.stringify(blob))}"></div>
+<h1>${esc(rel.title)}</h1><p>by ${esc(rel.artist)}</p>
+<select>${Object.values(FORMATS).map((f) => `<option>${f}</option>`).join('')}</select>`);
+}
+
+/** Bandcamp prepares a file before handing it over: albums say "not yet" the first time they're asked. */
+const asked = new Set();
+function statDownload(kind, id, enc) {
+  const key = `${kind}-${id}-${enc}`;
+  const ready = kind === 'track' || asked.has(key);
+  asked.add(key);
+  const body = ready
+    ? { result: 'ok', download_url: `${ORIGIN}/file/${kind}/${id}.${kind === 'album' ? 'zip' : 'wav'}?enc=${enc}` }
+    : { result: 'err', retry_url: `${ORIGIN}/statdownload/${kind}?id=${id}&enc=${enc}` };
+  return `if ( window.Downloads ) { Downloads.statResult ( ${JSON.stringify(body)} ) };`;
+}
+
+const CRC = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (const b of buf) c = CRC[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** A plain (stored) zip of { name, data } files. */
+function zip(files) {
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const { name, data } of files) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0x0800, 6);
+    local.writeUInt32LE(crc, 14); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(nameBuf.length, 26);
+    parts.push(local, nameBuf, data);
+    const entry = Buffer.alloc(46);
+    entry.writeUInt32LE(0x02014b50, 0); entry.writeUInt16LE(20, 4); entry.writeUInt16LE(20, 6); entry.writeUInt16LE(0x0800, 8);
+    entry.writeUInt32LE(crc, 16); entry.writeUInt32LE(data.length, 20); entry.writeUInt32LE(data.length, 24); entry.writeUInt16LE(nameBuf.length, 28);
+    entry.writeUInt32LE(offset, 42);
+    central.push(entry, nameBuf);
+    offset += 30 + nameBuf.length + data.length;
+  }
+  const dir = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(dir.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, dir, end]);
+}
+
+/** What the file link hands over: a zip of the album named the way Bandcamp names them, or one track. */
+function downloadFile(kind, id, enc) {
+  const rel = releases.find((r) => r.i === id && r.kind === kind);
+  if (!rel) return undefined;
+  if (kind === 'track') return { name: `${rel.artist} - ${rel.title}.wav`, type: 'audio/wav', body: tone(`${rel.i}-0`) };
+  const files = rel.tracks.map((t, n) => ({ name: `${rel.artist} - ${rel.title} - ${String(n + 1).padStart(2, '0')} ${t.title}.wav`, data: tone(`${rel.i}-${n}`) }));
+  files.push({ name: 'cover.jpg', data: Buffer.from(art(rel.i)) });
+  // The fixture's MP3 320 zips try to write outside their folder (first thing in the zip): CampAmp must refuse them.
+  if (enc === 'mp3-320') files.unshift({ name: '../../escape-test.txt', data: Buffer.from('must not be written') });
+  return { name: `${rel.artist} - ${rel.title}.zip`, type: 'application/zip', body: zip(files) };
+}
+
 function art(i) {
   const r = rng(i * 13 + 1);
   const h = Math.floor(r() * 360);
@@ -405,6 +496,19 @@ http
         send(200, 'application/json', JSON.stringify(answer));
       });
       return;
+    }
+    if (url.pathname === '/download') {
+      const rel = FAN.collection.find((r) => saleId(r) === Number(url.searchParams.get('sitem_id')));
+      return rel ? send(200, 'text/html; charset=utf-8', downloadPage(rel)) : send(404, 'text/plain', 'Not found');
+    }
+    if ((m = /^\/statdownload\/(album|track)$/.exec(url.pathname))) {
+      return send(200, 'text/javascript', statDownload(m[1], Number(url.searchParams.get('id')), url.searchParams.get('enc')));
+    }
+    if ((m = /^\/(?:download\/(album|track)|file\/(album|track)\/(\d+)\.(?:zip|wav))$/.exec(url.pathname))) {
+      const file = downloadFile(m[1] ?? m[2], Number(m[3] ?? url.searchParams.get('id')), url.searchParams.get('enc'));
+      if (!file) return send(404, 'text/plain', 'Not found');
+      res.writeHead(200, { 'Content-Type': file.type, 'Content-Length': file.body.length, 'Content-Disposition': `attachment; filename="${file.name}"` });
+      return res.end(file.body);
     }
     if ((m = /^\/(fan-user)\/playlists\/?$/.exec(url.pathname))) return html(playlistsTab(m[1]));
     if ((m = /^\/(fan-user)\/playlist\/([\w-]+)\/?$/.exec(url.pathname)) && PLAYLISTS[m[2]]) return html(playlistPage(m[1], m[2]));

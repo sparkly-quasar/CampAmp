@@ -112,6 +112,26 @@ about you or your library is sent.
   nothing is downloaded just to read tags. The Apple Music library is read
   through Apple's own read-only iTunesLibrary framework; a packaged Mac build
   asks permission the first time.
+- **Download what you bought**: Bandcamp downloads, all in one folder, sorted
+  as `Artist/Album` (single tracks in `Artist/Tracks`). In Local files, pick the
+  folder (`Music/CampAmp` to start with) and the format (FLAC, AIFF, WAV, ALAC,
+  MP3 320 or V0, AAC, Ogg), then *Download N owned, not on disk*. Collection has
+  a *Download* button for whatever its search is showing, a release's menu has
+  *Download from Bandcamp*, and *File → Download My Collection…* does the lot.
+  It works the way you would by hand: your collection page on Bandcamp has a
+  download link per purchase (Sync keeps them, so sign in first), and for each
+  release CampAmp opens that download page out of sight, picks the format, waits
+  while Bandcamp prepares the file, saves it through your own sign-in, and
+  unzips it. One release at a time, with a short pause between; you can stop
+  any time. The folder is watched like any other, so downloads show up *On
+  disk*, play from the file and go into DJ exports straight away. If Bandcamp
+  doesn't offer the format you picked, the closest one comes instead (lossless
+  for lossless). CampAmp only adds files: a file already there with the same
+  name and size is left alone, and a different one with that name gets
+  `(2)` added. A zip holding a file named to land outside its folder (`../`) is
+  refused whole. The download links are kept in `downloads.json`, not in the
+  library, so backups don't carry them (anyone with one can download that
+  purchase), and unlinking your fan page forgets them.
 - **Playlists are for music you own.** CampAmp refuses to add something that
   isn't in your collection to a playlist (a single track counts as owned when you
   own its album). Filter your collection and click *Make playlist from these*.
@@ -253,13 +273,14 @@ src/main/           Electron main process
   store.ts            library.json in the user-data folder (atomic writes)
   local.ts            music files on this computer: watched folders, Apple Music, the campamp-local:// player URLs
   updater.ts          checks GitHub releases on launch; on a Mac, downloads, verifies and swaps in the new app
+  downloads.ts        downloads your purchases one at a time and unzips them into Artist/Album folders
 src/preload/
   index.ts            the typed bridge for CampAmp's own UI (window.campamp)
   bandcamp.ts         runs in Bandcamp pages: reads release and fan-page data,
                       adds the chips, loads fan pages during a sync
 src/renderer/       React UI (sidebar, Dig, library, playlists, player)
 src/shared/         types, search language, sanitizing, export formats,
-                      Bandcamp playlists (bcplaylist.ts)
+                      Bandcamp playlists (bcplaylist.ts), download pages and file names (downloads.ts)
 scripts/            fixture server, smoke test, icon generator
 tests/              unit tests (node --test)
 ```
@@ -289,7 +310,15 @@ API. Payment details are only ever typed into Bandcamp's or PayPal's own pages.
   the panel that is just a page you pass like in any browser; the background page
   reader can't show it, so playing a saved release may then fail until you open
   it in Dig once.
-- **Streams, not downloads.** Playback uses the streams the website plays;
+- **Downloads are untested against the live site too.** They follow how
+  Bandcamp's collection page (`redownload_urls`), download page
+  (`digital_items`) and "is it ready" check (`statdownload`) have long worked,
+  but none of that could be checked from here. If downloads fail with "the
+  download page didn't open", open your collection in Dig signed in and try
+  one; if that works by hand, `src/shared/downloads.ts` needs updating. The
+  queue doesn't survive quitting CampAmp: press Download again and it picks up
+  what still isn't on disk.
+- **Streams, unless it's on disk.** Playback of music with no file on this computer uses the streams the website plays;
   tracks the artist hasn't made streamable are skipped, with a message saying
   so. If no track of a release plays, the message says Bandcamp's page gave
   CampAmp no streams: open the release in Dig and press Play there to check. Plays in CampAmp may not

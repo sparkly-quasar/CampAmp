@@ -105,6 +105,9 @@ async function eachLimited<T>(items: T[], limit: number, fn: (item: T) => Promis
   await Promise.all(workers);
 }
 
+const sortTracks = (tracks: LocalTrack[]) =>
+  [...tracks].sort((a, b) => (a.trackNum ?? 999) - (b.trackNum ?? 999) || (a.title ?? '').localeCompare(b.title ?? ''));
+
 export class LocalLibrary {
   private sources: LocalSource[] = [];
   private tracks = new Map<string, LocalTrack>();
@@ -115,6 +118,8 @@ export class LocalLibrary {
   private queue: Promise<unknown> = Promise.resolve();
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
   private releases: Iterable<Release> = [];
+  /** Release URL -> the files CampAmp downloaded for it. */
+  private pinned = new Map<string, string[]>();
 
   constructor(
     private readonly file: string,
@@ -151,6 +156,31 @@ export class LocalLibrary {
   setReleases(releases: Iterable<Release>): void {
     this.releases = releases;
     this.rematch();
+  }
+
+  /** Files CampAmp downloaded belong to their release, whatever their tags say. */
+  setPinned(pinned: Map<string, string[]>): void {
+    this.pinned = pinned;
+    this.rematch();
+  }
+
+  /**
+   * Make sure a folder's files are indexed: scan the watched folder it is in, or
+   * start watching it. A watched folder inside it is folded into it (the files
+   * are the same; they are read again under the new folder).
+   */
+  async ensureWatched(folder: string): Promise<void> {
+    const resolved = path.resolve(folder);
+    const covering = this.sources.find((s) => s.kind === 'folder' && s.path && (s.path === resolved || resolved.startsWith(s.path + path.sep)));
+    if (covering) {
+      await this.scan(covering.id);
+      return;
+    }
+    for (const inside of this.sources.filter((s) => s.kind === 'folder' && s.path?.startsWith(resolved + path.sep))) {
+      this.removeSource(inside.id);
+    }
+    const source = await this.addFolder(resolved);
+    if (source) await this.scan(source.id);
   }
 
   /** Apple Music has no change notifications: read it again when CampAmp comes to the front, at most this often. */
@@ -361,6 +391,14 @@ export class LocalLibrary {
 
   private rematch(): void {
     this.matches = matchReleases(this.releases, this.tracks.values());
+    if (this.pinned.size) {
+      const byPath = new Map([...this.tracks.values()].map((t) => [t.path, t]));
+      for (const [url, files] of this.pinned) {
+        const found = files.map((f) => byPath.get(f)).filter((t): t is LocalTrack => !!t);
+        // Exactly what Bandcamp gave for this release, unless tags found more (some of these deleted since, say).
+        if (found.length && found.length >= (this.matches.get(url)?.length ?? 0)) this.matches.set(url, sortTracks(found));
+      }
+    }
     this.changed();
   }
 

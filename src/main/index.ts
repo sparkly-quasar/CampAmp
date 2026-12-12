@@ -1,13 +1,15 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, protocol, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, protocol, session, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { createReadStream } from 'node:fs';
 import { Readable } from 'node:stream';
 import { promises as fs } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { BackgroundReader, BandcampPanel, configureBandcampSession, isBandcampApi, watchPageAnswers } from './bandcamp.ts';
+import { BANDCAMP_PARTITION, BackgroundReader, BandcampPanel, configureBandcampSession, isBandcampApi, watchPageAnswers } from './bandcamp.ts';
 import { LibraryStore } from './store.ts';
 import { LOCAL_SCHEME, LocalLibrary } from './local.ts';
 import { Updater } from './updater.ts';
+import { Downloader } from './downloads.ts';
+import { fanDownloadLinks, formatLabel, isDownloadFormat, sanitizeDownloadPage, type FanDownloadLink } from '../shared/downloads.ts';
 import { extensionOf } from '../shared/local.ts';
 import { exportPlaylist, parseImport, toLibraryJson } from '../shared/export.ts';
 import { djTracks, toDjM3u8 } from '../shared/djexport.ts';
@@ -75,6 +77,7 @@ let reader: BackgroundReader | undefined;
 let store: LibraryStore;
 let local: LocalLibrary;
 let updater: Updater;
+let downloader: Downloader;
 let lastReport: PageReport | undefined;
 let lastSeenUrl: string | undefined;
 /** A release to show Bandcamp's buy button for once its page has loaded. */
@@ -225,6 +228,9 @@ async function releaseMenu(release: Release): Promise<void> {
   }
   if (!owned) items.push({ label: 'Buy on Bandcamp', click: () => openForBuying(release.url) });
   const onDisk = local?.firstPath(release.url);
+  if (!onDisk && store.get().collection[release.url]) {
+    items.push({ label: 'Download from Bandcamp', click: () => void queueDownloads([release.url]) });
+  }
   if (onDisk) {
     items.push({
       label: process.platform === 'darwin' ? 'Show File in Finder' : 'Show File in Folder',
@@ -288,7 +294,9 @@ async function syncFanPage(tabs: FanTab[]): Promise<void> {
               panel.contents,
               (u) => isBandcampApi(u, /collection_items/, fixtureOrigin),
               (json) => {
-                if (lastReport?.fan?.ownPage) trackLists.push(...fanTrackLists(json, undefined, canonical));
+                if (!lastReport?.fan?.ownPage) return;
+                trackLists.push(...fanTrackLists(json, undefined, canonical));
+                downloader.setLinks(fanDownloadLinks(json, canonical));
               }
             )
           : () => undefined;
@@ -599,6 +607,94 @@ function safeFileName(name: string): string {
   return name.replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').trim().slice(0, 80) || 'playlist';
 }
 
+// ---------- downloading what you bought ----------
+
+async function chooseDownloadFolder(): Promise<boolean> {
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow!, {
+    title: 'Choose where CampAmp puts your Bandcamp downloads',
+    buttonLabel: 'Use This Folder',
+    defaultPath: downloader.folder,
+    properties: ['openDirectory', 'createDirectory']
+  });
+  if (canceled || !filePaths[0]) return false;
+  downloader.setFolder(filePaths[0]);
+  // Music already in it shows up too.
+  void local.ensureWatched(downloader.folder).catch((error) => notice(error instanceof Error ? error.message : String(error)));
+  return true;
+}
+
+/**
+ * Queue releases from your collection that aren't on this computer yet. Asks
+ * first when it is more than one, saying how many, in what format and where.
+ */
+async function queueDownloads(raw: unknown[]): Promise<{ queued: number; noLink: number; onDisk: number }> {
+  const library = store.get();
+  const onDiskNow = local.state().downloaded;
+  const urls = [...new Set(raw.slice(0, 20000).map((u) => canonicalReleaseUrl(u, undefined, sanitizeOptions)).filter((u): u is string => !!u))];
+  const owned = urls.filter((u) => library.collection[u]);
+  const wanted = owned.filter((u) => !onDiskNow[u]);
+  const ready = wanted.filter((u) => downloader.hasLink(u));
+  const result = { queued: 0, noLink: wanted.length - ready.length, onDisk: owned.length - wanted.length };
+  const noLinkText = (n: number) =>
+    `${n === 1 ? 'One has' : `${n} have`} no download link yet. Sign in to Bandcamp in Dig, then press Sync in Collection: ` +
+    'your collection page on Bandcamp has a download link for each purchase, and Sync keeps them.';
+  if (!ready.length) {
+    if (result.noLink && mainWindow) {
+      await dialog.showMessageBox(mainWindow, {
+        type: 'info',
+        message: "CampAmp can't download these yet",
+        detail: noLinkText(result.noLink)
+      });
+    } else if (result.onDisk) notice('Already on this computer');
+    return result;
+  }
+  if (ready.length > 1 && mainWindow) {
+    const extra = [
+      result.noLink ? noLinkText(result.noLink) : '',
+      result.onDisk ? `${result.onDisk} already on this computer are skipped.` : ''
+    ].filter(Boolean);
+    for (;;) {
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'question',
+        buttons: ['Download', 'Change Folder…', 'Cancel'],
+        defaultId: 0,
+        cancelId: 2,
+        message: `Download ${ready.length} releases from Bandcamp?`,
+        detail:
+          `As ${formatLabel(downloader.format)}, into ${downloader.folder}, sorted into a folder per artist and album. ` +
+          'CampAmp downloads them one at a time, with a short pause between, through your own Bandcamp sign-in, so a big collection takes a while. ' +
+          'You can keep using CampAmp meanwhile, and stop any time in Local files (where you can also change the format).' +
+          (extra.length ? `\n\n${extra.join('\n\n')}` : '')
+      });
+      if (response === 2) return result;
+      if (response === 0) break;
+      await chooseDownloadFolder();
+    }
+  }
+  result.queued = downloader.enqueue(ready);
+  if (result.queued) notice(result.queued === 1 ? `Downloading "${library.releases[ready[0]]?.title ?? 'it'}"…` : `Downloading ${result.queued} releases…`);
+  return result;
+}
+
+function registerDownloadHandlers(): void {
+  handle('downloads:state', () => downloader.state());
+  handle('downloads:queue', (urls: unknown) => (Array.isArray(urls) ? queueDownloads(urls) : { queued: 0, noLink: 0, onDisk: 0 }));
+  handle('downloads:stop', () => downloader.stop());
+  handle('downloads:clear', () => downloader.clearFinished());
+  handle('downloads:retry', () => downloader.retryFailed());
+  handle('downloads:set-format', (format: unknown) => {
+    if (isDownloadFormat(format)) downloader.setFormat(format);
+  });
+  handle('downloads:choose-folder', () => chooseDownloadFolder());
+  handle('downloads:open-folder', async (folder?: unknown) => {
+    // Only the download folder, or a release folder CampAmp made in it.
+    const known = new Set([downloader.folder, ...Object.values(downloader.state().done).map((d) => d.folder)]);
+    const target = typeof folder === 'string' && known.has(folder) ? folder : downloader.folder;
+    await fs.mkdir(target, { recursive: true }).catch(() => undefined);
+    await shell.openPath(target);
+  });
+}
+
 // ---------- IPC: CampAmp's window ----------
 
 function registerUiHandlers(): void {
@@ -623,7 +719,10 @@ function registerUiHandlers(): void {
       message: 'Unlink your Bandcamp fan page?',
       detail: 'CampAmp forgets your synced collection and wishlist. Your playlists stay, and nothing changes on Bandcamp.'
     });
-    if (response === 0) store.unlinkAccount();
+    if (response === 0) {
+      store.unlinkAccount();
+      downloader.forgetLinks();
+    }
   });
   handle('account:sync', (tab?: unknown) =>
     syncFanPage(tab === 'collection' || tab === 'wishlist' ? [tab] : ['collection', 'wishlist'])
@@ -889,7 +988,7 @@ function applyFanTrackLists(lists: FanTrackList[]): void {
   if (clean.length) store.applyTrackLists(clean);
 }
 
-function handleFanPage(fan: NonNullable<PageReport['fan']>, trackLists?: FanTrackList[]): void {
+function handleFanPage(fan: NonNullable<PageReport['fan']>, trackLists?: FanTrackList[], downloadLinks?: FanDownloadLink[]): void {
   const account = store.get().account;
   if (!account) {
     // Bandcamp says this is the signed-in fan's own page: link it.
@@ -900,6 +999,8 @@ function handleFanPage(fan: NonNullable<PageReport['fan']>, trackLists?: FanTrac
   } else if (account.username !== fan.username) return;
   if (syncState.running && syncState.tab === fan.tab) syncItems[fan.tab] = fan.items;
   else store.recordFanItems(fan.tab, fan.items, { expected: fan.expected });
+  // Your own collection page, signed in, has a download link per purchase (checked again in the downloader).
+  if (fan.ownPage && fan.tab === 'collection' && downloadLinks?.length) downloader.setLinks(downloadLinks);
   if (!fan.ownPage || fan.tab !== 'collection' || !trackLists?.length) return;
   if (syncState.running && syncState.tab === 'collection' && syncTrackLists) syncTrackLists.push(...trackLists);
   else applyFanTrackLists(trackLists);
@@ -918,6 +1019,8 @@ function registerPanelHandlers(): void {
     if (bandcampPlaylist) report.bandcampPlaylist = bandcampPlaylist;
     const playlistLinks = sanitizePlaylistLinks(extra.playlistLinks, sanitizeOptions);
     if (playlistLinks.length) report.playlistLinks = playlistLinks;
+    const download = sanitizeDownloadPage(extra.download, report.url, sanitizeOptions);
+    if (download) report.download = download;
     if (report.release) rememberPage(report.release);
     if (source === 'background') {
       reader?.reported(report);
@@ -951,7 +1054,8 @@ function registerPanelHandlers(): void {
             .map((l) => ({ url: canonical(l?.url), tracks: Array.isArray(l?.tracks) ? l.tracks : [] }))
             .filter((l): l is FanTrackList => !!l.url)
         : undefined;
-      handleFanPage(report.fan, lists);
+      const links = Array.isArray(rawFan.downloadLinks) ? (rawFan.downloadLinks as FanDownloadLink[]) : undefined;
+      handleFanPage(report.fan, lists, links);
     }
     sendToUi('browser:page', report);
   });
@@ -1021,6 +1125,7 @@ function buildAppMenu(): void {
         { type: 'separator' },
         { label: 'Sync Bandcamp Collection and Wishlist', click: () => void syncFanPage(['collection', 'wishlist']) },
         { label: 'Check Bandcamp for New Items', click: () => void quickSync() },
+        { label: 'Download My Collection…', click: () => void queueDownloads(Object.keys(store.get().collection)) },
         {
           label: 'Import My Bandcamp Playlists',
           click: () =>
@@ -1145,6 +1250,20 @@ app.whenReady().then(async () => {
   registerLocalHandlers();
   local.start();
   configureBandcampSession();
+  downloader = new Downloader({
+    file: path.join(app.getPath('userData'), 'downloads.json'),
+    defaultFolder: path.join(app.getPath('music'), 'CampAmp'),
+    session: () => session.fromPartition(BANDCAMP_PARTITION),
+    readPage: async (link) => reader?.readDownloadPage(link),
+    release: (url) => store.get().releases[url],
+    onChange: (state) => sendToUi('downloads:changed', state),
+    onDownloaded: (root) => local.ensureWatched(root),
+    onPinned: (pinned) => local.setPinned(pinned),
+    sanitizeOptions
+  });
+  await downloader.load();
+  downloader.attach();
+  registerDownloadHandlers();
   registerUiHandlers();
   registerPanelHandlers();
   buildAppMenu();
@@ -1171,7 +1290,7 @@ let flushed = false;
 app.on('before-quit', (event) => {
   if (flushed || !store) return;
   event.preventDefault();
-  void Promise.all([store.flush(), local?.stop()]).finally(() => {
+  void Promise.all([store.flush(), local?.stop(), downloader?.flush()]).finally(() => {
     flushed = true;
     app.quit();
   });

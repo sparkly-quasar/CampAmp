@@ -39,6 +39,17 @@ const api: CampAmpApi = {
     rescan: (id) => ipcRenderer.invoke('local:rescan', id),
     files: (url) => ipcRenderer.invoke('local:files', url)
   },
+  downloads: {
+    state: () => ipcRenderer.invoke('downloads:state'),
+    onChange: (listener) => subscribe('downloads:changed', listener),
+    queue: (urls) => ipcRenderer.invoke('downloads:queue', urls),
+    stop: () => ipcRenderer.invoke('downloads:stop'),
+    clearFinished: () => ipcRenderer.invoke('downloads:clear'),
+    retryFailed: () => ipcRenderer.invoke('downloads:retry'),
+    setFormat: (format) => ipcRenderer.invoke('downloads:set-format', format),
+    chooseFolder: () => ipcRenderer.invoke('downloads:choose-folder'),
+    openFolder: (folder) => ipcRenderer.invoke('downloads:open-folder', folder)
+  },
   playlists: {
     create: (name, kind) => ipcRenderer.invoke('playlist:create', name, kind),
     addMany: (id, urls) => ipcRenderer.invoke('playlist:add-many', id, urls),

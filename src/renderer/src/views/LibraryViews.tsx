@@ -101,7 +101,7 @@ function CollectionIntro({ onTry }: { onTry: (query: string) => void }) {
 }
 
 export function FanView({ tab, initialQuery }: { tab: FanTab; initialQuery?: string }) {
-  const { library, matchContext, sync, toast, go } = useApp();
+  const { library, matchContext, sync, toast, go, isDownloaded, downloads } = useApp();
   const [query, setQuery] = useState(initialQuery ?? '');
   const [sort, setSort] = useState<SortKey>('added');
   const [layout, setLayout] = useState<'grid' | 'list'>('grid');
@@ -116,6 +116,8 @@ export function FanView({ tab, initialQuery }: { tab: FanTab; initialQuery?: str
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [releases, query, sort, matchContext, items]
   );
+  const busy = useMemo(() => new Set(downloads.jobs.filter((j) => j.status !== 'done' && j.status !== 'failed').map((j) => j.url)), [downloads.jobs]);
+  const notOnDisk = tab === 'collection' ? shown.filter((r) => !isDownloaded(r.url) && !busy.has(r.url)) : [];
   const account = library.account;
   if (!account) {
     return (
@@ -186,6 +188,16 @@ export function FanView({ tab, initialQuery }: { tab: FanTab; initialQuery?: str
                 <Icon name="shuffle" size={16} /> Shuffle
               </button>
             </>
+          )}
+          {isCollection && notOnDisk.length > 0 && (
+            <button
+              className="button"
+              title="Download the ones not on this computer yet from Bandcamp, sorted by artist and album (see Local files)"
+              onClick={() => void window.campamp.downloads.queue(notOnDisk.map((r) => r.url))}
+            >
+              <Icon name="download" size={16} /> Download {notOnDisk.length === shown.length ? '' : 'these '}
+              {notOnDisk.length}
+            </button>
           )}
           <button className="button primary" disabled={!shown.length} onClick={() => void makeList()}>
             <Icon name={isCollection ? 'list' : 'cart'} size={16} />

@@ -214,6 +214,66 @@ async function until(fn, label, timeout = 15000) {
     assert.match(djText, /# Not on this computer yet \(1\)/);
     console.log('DJ export:', djPaths.length, 'files,', 'one listed as still to download');
 
+    // 9e. Download what you bought from Bandcamp, into one folder sorted by artist and album.
+    const dlRoot = path.join(userData, 'Bandcamp downloads');
+    fs.mkdirSync(dlRoot);
+    await app.evaluate(({ dialog }, folder) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
+      dialog.showMessageBox = async () => ({ response: 0 });
+    }, dlRoot);
+    assert.equal(await ui.evaluate(() => window.campamp.downloads.chooseFolder()), true);
+    let dl = await ui.evaluate(() => window.campamp.downloads.state());
+    assert.equal(dl.folder, dlRoot);
+    assert.equal(dl.linked.length, 22, 'Sync kept a download link for every purchase');
+    lib = await library();
+    const onDiskBefore = (await ui.evaluate(() => window.campamp.local.state())).downloaded;
+    const notOnDisk = Object.keys(lib.collection).filter((u) => !onDiskBefore[u]);
+    const picks = [...notOnDisk.filter((u) => u.includes('/album/')).slice(0, 2), notOnDisk.find((u) => u.includes('/track/'))];
+    await ui.evaluate(() => window.campamp.downloads.setFormat('wav'));
+    const queuedDl = await ui.evaluate((urls) => window.campamp.downloads.queue(urls), picks);
+    assert.equal(queuedDl.queued, 3);
+    await ui.click('.nav-item:has-text("Local files")');
+    await ui.waitForSelector('.dl-job');
+    dl = await until(async () => {
+      const state = await ui.evaluate(() => window.campamp.downloads.state());
+      return !state.running && state.jobs.every((j) => j.status === 'done' || j.status === 'failed') && state;
+    }, 'downloads to finish', 120000);
+    assert.deepEqual(dl.jobs.map((j) => j.error ?? j.status), ['done', 'done', 'done']);
+    const downloadedJobs = dl.jobs;
+    for (const url of picks) {
+      const r = lib.releases[url];
+      const folder = path.join(dlRoot, r.artist, r.kind === 'track' ? 'Tracks' : r.title);
+      const wavs = fs.readdirSync(folder).filter((f) => f.endsWith('.wav'));
+      assert.ok(wavs.length >= (r.kind === 'track' ? 1 : r.tracks.length), `${r.artist}/${r.title}: ${wavs.length} files`);
+      if (r.kind === 'album') assert.ok(fs.existsSync(path.join(folder, 'cover.jpg')), 'cover art comes along');
+    }
+    assert.ok(!fs.existsSync(path.join(dlRoot, '.campamp-incoming')), 'no leftovers');
+
+    // A zip with a file named to land outside its folder is refused whole (the fixture's MP3 zips are like that).
+    const bad = notOnDisk.filter((u) => u.includes('/album/'))[2];
+    await ui.evaluate(() => window.campamp.downloads.setFormat('mp3-320'));
+    await ui.evaluate((url) => window.campamp.downloads.queue([url]), bad);
+    const refusedJob = await until(async () => {
+      const state = await ui.evaluate(() => window.campamp.downloads.state());
+      return !state.running && state.jobs.find((j) => j.url === bad && j.status === 'failed');
+    }, 'unsafe zip refused', 60000);
+    assert.match(refusedJob.error, /outside its folder/);
+    const badRelease = lib.releases[bad];
+    assert.ok(!fs.existsSync(path.join(dlRoot, badRelease.artist, badRelease.title)), 'no folder left for it');
+    for (const where of [userData, dlRoot, path.dirname(userData)]) assert.ok(!fs.existsSync(path.join(where, 'escape-test.txt')), 'nothing written outside');
+    await ui.evaluate(() => window.campamp.downloads.setFormat('wav'));
+    await until(async () => {
+      const state = await ui.evaluate(() => window.campamp.local.state());
+      return state.sources.some((s) => s.path === dlRoot) && picks.every((u) => state.downloaded[u]);
+    }, 'downloads matched as on disk', 30000);
+    await ui.waitForSelector('.dl-job.done >> nth=2');
+    await ui.waitForSelector('.dl-job.failed');
+    snap('13-downloads');
+    await sleep(1500);
+    assert.ok(!fs.readFileSync(path.join(userData, 'library.json'), 'utf8').includes('/download?'), 'download links stay out of the library (and its backups)');
+    assert.ok(fs.readFileSync(path.join(userData, 'downloads.json'), 'utf8').includes('/download?'), 'they are kept in downloads.json');
+    console.log('Downloaded:', downloadedJobs.map((j) => `${j.artist} - ${j.title} (${j.format})`).join(', '), '· refused an unsafe zip');
+
     // 10. A playlist from the collection; music you don't own is refused.
     await ui.click('.nav-item:has-text("Collection")');
     await ui.waitForSelector('.grid .tile');

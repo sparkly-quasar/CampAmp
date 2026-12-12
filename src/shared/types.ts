@@ -1,5 +1,7 @@
 // Data model shared by the main process, the preloads and the UI.
 
+import type { DownloadPage } from './downloads.ts';
+
 export type ReleaseKind = 'album' | 'track';
 
 export interface TrackInfo {
@@ -217,6 +219,8 @@ export interface PageReport {
   playlistLinks?: BandcampPlaylistLink[];
   /** Username of the fan signed in to Bandcamp in the panel, when the page says. */
   signedInAs?: string;
+  /** A purchase's download page: its formats and their links. */
+  download?: DownloadPage;
 }
 
 export interface SyncState {

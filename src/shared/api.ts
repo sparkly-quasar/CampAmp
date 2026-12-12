@@ -15,6 +15,7 @@ import type {
   SyncState
 } from './types.ts';
 import type { LocalFile, LocalState } from './local.ts';
+import type { DownloadFormat, DownloadState } from './downloads.ts';
 
 export interface CampAmpApi {
   library: {
@@ -53,6 +54,20 @@ export interface CampAmpApi {
     rescan(id?: string): Promise<void>;
     /** Files on this computer matched to a release, in track order. */
     files(releaseUrl: string): Promise<LocalFile[]>;
+  };
+  downloads: {
+    state(): Promise<DownloadState>;
+    onChange(listener: (state: DownloadState) => void): () => void;
+    /** Queue releases from your collection that aren't on this computer; asks first for more than one. */
+    queue(urls: string[]): Promise<{ queued: number; noLink: number; onDisk: number }>;
+    stop(): Promise<void>;
+    clearFinished(): Promise<void>;
+    retryFailed(): Promise<number>;
+    setFormat(format: DownloadFormat): Promise<void>;
+    /** Pick the download folder (native dialog); false if cancelled. */
+    chooseFolder(): Promise<boolean>;
+    /** Open the download folder, or a release's folder in it, in Finder or Explorer. */
+    openFolder(folder?: string): Promise<void>;
   };
   playlists: {
     create(name: string, kind: PlaylistKind): Promise<string>;

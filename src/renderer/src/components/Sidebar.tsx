@@ -73,7 +73,7 @@ function ListGroup({
 }
 
 export function Sidebar({ toasts }: { toasts: string[] }) {
-  const { library, view, go, sync, local } = useApp();
+  const { library, view, go, sync, local, downloads } = useApp();
   const nav: Array<{ view: View; icon: string; label: string; count?: number; busy?: boolean }> = [
     { view: { name: 'dig' }, icon: 'dig', label: 'Dig' },
     {
@@ -96,7 +96,7 @@ export function Sidebar({ toasts }: { toasts: string[] }) {
       icon: 'download',
       label: 'Local files',
       count: Object.keys(local.downloaded).length,
-      busy: !!local.scanning
+      busy: !!local.scanning || downloads.running
     }
   ];
   const playlists = library.playlists.filter((p) => p.kind === 'playlist');

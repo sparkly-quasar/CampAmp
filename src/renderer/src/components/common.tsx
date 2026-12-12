@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import type { Card, Library, Release, SyncState } from '../../../shared/types';
 import type { LocalState } from '../../../shared/local';
+import type { DownloadState } from '../../../shared/downloads';
 import { tagCounts, tagTerm, toggleQueryTerm, type Filterable, type MatchContext, type SortKey } from '../../../shared/query';
 import { Icon } from './Icon';
 import { player, releaseItems } from '../player';
@@ -27,6 +28,8 @@ export interface AppContextValue {
   /** Music files on this computer. */
   local: LocalState;
   isDownloaded(url: string): boolean;
+  /** Downloading your purchases from Bandcamp. */
+  downloads: DownloadState;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);

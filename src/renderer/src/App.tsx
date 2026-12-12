@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BrowserState, Card, Library, PageReport, SyncState } from '../../shared/types';
 import type { LocalState } from '../../shared/local';
+import type { DownloadState } from '../../shared/downloads';
 import { isOwned as ownedIn } from '../../shared/types';
 import type { MatchContext } from '../../shared/query';
 import { AppContext, type AppContextValue, type View } from './components/common';
@@ -24,6 +25,7 @@ export function App() {
   const [toasts, setToasts] = useState<string[]>([]);
   const [sync, setSync] = useState<SyncState>({ running: false, loaded: 0 });
   const [local, setLocal] = useState<LocalState>({ sources: [], files: 0, downloaded: {} });
+  const [downloads, setDownloads] = useState<DownloadState>({ folder: '', format: 'flac', jobs: [], running: false, linked: [], done: {} });
   /** The first-run setup is showing. */
   const [welcome, setWelcome] = useState(false);
   const omniboxRef = useRef<HTMLInputElement>(null);
@@ -54,8 +56,10 @@ export function App() {
     void api.browser.getPage().then((r) => r && setReport(r));
     void api.account.syncState().then(setSync);
     void api.local.state().then(setLocal);
+    void api.downloads.state().then(setDownloads);
     const offs = [
       api.local.onChange(setLocal),
+      api.downloads.onChange(setDownloads),
       api.library.onChange(setLibrary),
       api.browser.onState(setBrowserState),
       api.account.onSync((state) => {
@@ -162,7 +166,7 @@ export function App() {
     );
   }
 
-  const ctx: AppContextValue = { library, view, go, toast, openInDig, matchContext, savedUrls, isOwned, sync, local, isDownloaded };
+  const ctx: AppContextValue = { library, view, go, toast, openInDig, matchContext, savedUrls, isOwned, sync, local, isDownloaded, downloads };
 
   return (
     <AppContext.Provider value={ctx}>

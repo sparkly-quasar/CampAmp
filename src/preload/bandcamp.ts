@@ -8,6 +8,7 @@
 import { ipcRenderer } from 'electron';
 import { playlistTrackFromJson } from '../shared/bcplaylist.ts';
 import { fanTrackLists } from '../shared/fantracks.ts';
+import { downloadItemsFromBlob, fanDownloadLinks } from '../shared/downloads.ts';
 
 type Kind = 'album' | 'track';
 
@@ -254,6 +255,8 @@ interface FanOut {
   items: Array<CardOut & { date?: string }>;
   /** Track lists of the items, when the page's data has them. */
   trackLists?: ReturnType<typeof fanTrackLists>;
+  /** Your own collection, signed in: each purchase's "download" link. */
+  downloadLinks?: ReturnType<typeof fanDownloadLinks>;
 }
 
 function pageData(): any {
@@ -336,7 +339,29 @@ function readFanPage(): FanOut | undefined {
   const countText = text(document.querySelector(`[data-tab="${tab}"] .count, #grid-tabs [data-tab="${tab}"] .count`));
   const expected = Number(blob?.[`${tab}_data`]?.item_count ?? countText?.replace(/\D/g, '')) || undefined;
   const trackLists = fanTrackLists(blob, tab, (u) => (typeof u === 'string' ? canonical(u) : undefined));
-  return { tab, ownPage, expected, items: [...byUrl.values()], trackLists };
+  const downloadLinks = tab === 'collection' && ownPage ? fanDownloadLinksOnPage(blob) : undefined;
+  return { tab, ownPage, expected, items: [...byUrl.values()], trackLists, downloadLinks };
+}
+
+/** Download links in the page's data, and next to each item loaded since (Bandcamp's "download" link). */
+function fanDownloadLinksOnPage(blob: any): ReturnType<typeof fanDownloadLinks> {
+  const byUrl = new Map(fanDownloadLinks(blob, (u) => (typeof u === 'string' ? canonical(u) : undefined)).map((l) => [l.url, l]));
+  const root = fanContainer('collection') ?? document;
+  for (const li of root.querySelectorAll('li.collection-item-container')) {
+    const url = canonical(li.querySelector<HTMLAnchorElement>('a.item-link, a[href*="/album/"], a[href*="/track/"]')?.href);
+    const link = li.querySelector<HTMLAnchorElement>('.redownload-item a[href], a[href*="/download?"]')?.href;
+    if (url && link && !byUrl.has(url)) byUrl.set(url, { url, link });
+  }
+  return [...byUrl.values()];
+}
+
+// ---------- a download page (bandcamp.com/download?…) ----------
+
+/** The formats and their links on a purchase's download page. */
+function readDownloadPage(): unknown[] | undefined {
+  if (!isBandcampHost() || location.pathname.replace(/\/+$/, '') !== '/download') return undefined;
+  const items = downloadItemsFromBlob(pageData());
+  return items.length ? items : undefined;
 }
 
 // ---------- playlists on Bandcamp ----------
@@ -623,6 +648,7 @@ function report(force = false): void {
   ownFanPage = !!fan?.ownPage;
   decorate(found);
   const bandcampPlaylist = readBandcampPlaylist();
+  const download = readDownloadPage();
   const links = playlistLinks();
   decoratePlaylistLinks(links);
   const payload = {
@@ -633,6 +659,7 @@ function report(force = false): void {
     fan,
     bandcampPlaylist,
     playlistLinks: links.map(({ url, title }) => ({ url, title })),
+    download,
     signedInAs: signedInAs(fan)
   };
   const signature = JSON.stringify([
@@ -644,6 +671,8 @@ function report(force = false): void {
     (bandcampPlaylist?.tracks as unknown[])?.length,
     (bandcampPlaylist?.linkedTracks as unknown[])?.length,
     links.length,
+    fan?.downloadLinks?.length,
+    download?.length,
     payload.signedInAs
   ]);
   if (force || signature !== lastSignature) {
